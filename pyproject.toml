@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-capability-hub"
+dynamic = ["version"]
+description = "A local capability registry, deterministic resolver, CLI, and optional MCP adapter."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "LICENSE-STATUS.md"]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.0"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+ach = "ach.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ach = ["resources/*.md", "resources/*.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "ach.__version__"}

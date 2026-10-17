@@ -1,0 +1,139 @@
+{
+  "id": "workbuddy-everyday-v1",
+  "selection_is_not_approval": true,
+  "source": {
+    "repository": "https://github.com/infometa/workbuddyskills",
+    "commit": "4d5544f81d2d5d37a3e6c2ab579544fc281e6c75"
+  },
+  "selection_basis": "Daily communication, meeting follow-up, product planning, leadership briefs, code orientation and testing; operator and host-dependent skills included to report conditions honestly. No pass quota.",
+  "packages": [
+    {
+      "path": "experts/content-writer",
+      "type": "expert",
+      "id": "content-writer",
+      "task_reason": "Audience-specific writing from supplied facts and tone, distinct from mechanical editing.",
+      "files": {
+        ".codebuddy-plugin/plugin.json": "4ac24af24384f1175fb562f1a6caf9db1a913ae24820a3519b7e2be080482295",
+        "README.md": "08030d28dd98b5523742b257abc85e26d0508929e91e5a49f0e14726b8ea9ea5",
+        "agents/content-writer.md": "dabd87055cfec2f0de34e91c6488219c0d789d1cafc5c8567fdbfcef0d4d0c95",
+        "avatars/content-writer.png": "cc0210126349f51243016ccdc64236cf8c902102195bd47b76ac05b383667a5b"
+      }
+    },
+    {
+      "path": "experts/ai-meeting-notes",
+      "type": "expert",
+      "id": "ai-meeting-notes",
+      "task_reason": "Extract decisions, owners and deadlines from meeting notes.",
+      "files": {
+        ".codebuddy-plugin/plugin.json": "274ea6e5dc948444882b20b144ef58fff120da44e453f0fd9f9ced1772d524d1",
+        "README.md": "c28058bac400a6d3062aacf4fb35acb4fe580aa4f3372ba7203426ebc83b1bd8",
+        "agents/ai-meeting-notes.md": "ee3495e007467a6f0b4a586564301b34631594f10f4392299e9add9b782d2f04",
+        "avatars/ai-meeting-notes.png": "617d900d90b1ec455f860ae9189d5dc553f315e3188790bd3a63ecd1617ddbfd"
+      }
+    },
+    {
+      "path": "experts/product-management",
+      "type": "expert",
+      "id": "product-management",
+      "task_reason": "Turn feedback into bounded product requirements and testable acceptance criteria.",
+      "files": {
+        ".codebuddy-plugin/plugin.json": "312f693d84c83a454eb5571946b1a9e3bc2def9e1231a1ba3c2f4efd1ad7e121",
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "README.md": "8e52e0b3d84a5ed951140c647b7a919b980ed44c7f041a43f51ccaeb328533f5",
+        "agents/product-management-expert.md": "8f2316c9b23075426b3702dca40c9309873dc5a3439034d47c4bbf1269f284cf",
+        "rules/product_management_rules.md": "4f0f0861ceea290f3a93d888a1d94c30be0fae1710440fe8e16c684df0312e4e",
+        "skills/competitive-analysis/SKILL.md": "ac3860cec29139440a9b4e50df430378ecedebfd2f537ce1eaa6d4ce866f73be",
+        "skills/feature-spec/SKILL.md": "f5d5d24e062b86a354b300440e5cd6a3759e0bc9078e1935b4a5f18da4f4c1f4",
+        "skills/metrics-tracking/SKILL.md": "5ec7a51caf1368b16195ffb51024d26c7bf6724308d15700879cee247ecb89aa",
+        "skills/product-management-workflows/SKILL.md": "6e61a324cab9555e1fff9ae96ca6724fd8621366625b41d79f4b19752a6ad8cc",
+        "skills/roadmap-management/SKILL.md": "4f7355b580f77474ccbbc5a543b35a1f8463445a69553d8249b6b559d606c6fe",
+        "skills/stakeholder-comms/SKILL.md": "7a46aaa7bb2183ece264cc89504a6f736079b4e8a1014e045ef80a92bc838c2b",
+        "skills/user-research-synthesis/SKILL.md": "968a08f0bf67a5f375d7e4ff29f3270b29d95d2af912b912bc3b87b2d848f50f"
+      }
+    },
+    {
+      "path": "experts/webapp-testing",
+      "type": "expert",
+      "id": "webapp-testing",
+      "task_reason": "Review test scenarios and supported web-testing workflows; actual browser/tool dependencies remain explicit.",
+      "files": {
+        ".codebuddy-plugin/plugin.json": "82af22d962b768b614047252c2b11b44d84d6d9065c7c205cfe04933111590bc",
+        "README.md": "333cc378a3e4b87bf9d7592c04ec16ae9ffbd1f4b497362c9ac73477e995d52e",
+        "agents/webapp-testing-expert.md": "cfe6bd4edd3c171edb918efbc9f9a0accdb86bf0fcebc0966f8a8ded1b006dcd",
+        "rules/webapp-testing.md": "bdf66386d36f548c516aba3a198f6507ec663f0c7d50c700288dd64c9a270de4"
+      }
+    },
+    {
+      "path": "experts/executive-summary-generator",
+      "type": "expert",
+      "id": "executive-summary-generator",
+      "task_reason": "Produce a decision-oriented leadership summary without overstating evidence.",
+      "files": {
+        ".codebuddy-plugin/plugin.json": "429600e0678dd3a889e1d64f2b27bf32c2c749d6b21b4ecd14041f6bfe7b2360",
+        "README.md": "606cfb47fd4067a6ff34fd54773a1fdbb43908c71a6c437c40424bdf51a54c2a",
+        "agents/executive-summary-generator.md": "ae4156792229cb46aba744229e67dba20fc178f56660cf9fb1c7a9c2c5be3f86",
+        "avatars/expert.png": "d3a6f692bbb61e91de39a4167d8c4ef2c7c5d77801acd4c88375ab0ac4a5782e",
+        "license/agency-agents.LICENSE": "21a6f7a7f49b17ea88a27ba2310892fbabface43919cf14706b27ce4db47f537",
+        "license/multi-search-engine-MIT.LICENSE": "b856ca388c7bdf614a7b6a88b1aa8154aa251afd907173e6fc9463c809b0039e",
+        "skills/multi-search-engine/CHANGELOG.md": "21ed06de8dcb14e477f44b6cc7762e18689c4b2da0006600c9d5a509a32bb17c",
+        "skills/multi-search-engine/CHANNELLOG.md": "e76603f4891c4deb7d81dfb8966218a3705d639bf1f721bccb1626d4fd1aa67e",
+        "skills/multi-search-engine/SKILL.md": "ad99cc8978eeffd8b78f5a66ded39300d040a5e265d22bb2bfd431b70b321d47",
+        "skills/multi-search-engine/config.json": "120f98289429b9763f548266d65a48faf4d50acb39d893260386cf3c5f370d25",
+        "skills/multi-search-engine/metadata.json": "2199f8bbabb0014745ab8c20bcc37906e6e5f431aea59196348af88b9582cad8",
+        "skills/multi-search-engine/references/advanced-search.md": "e01db27db827d9d0a490bfa95f0dd76aa5c8fe5a382a967340d0abe7e1e28a02",
+        "skills/multi-search-engine/references/international-search.md": "4f16b64f43678943d28cfcecb1092d7b567517595f528debd441b9976813423a",
+        "skills/wechat-article-search/.clawhub/origin.json": "38330bdb38d943c918b3347f7291f61795fb0270e93aa511ad304192a69e60dd",
+        "skills/wechat-article-search/SKILL.md": "8655b24b128582da6dbf93bf3f44e4f9dd140f466f72810d56230ef3b354b35a",
+        "skills/wechat-article-search/scripts/search_wechat.js": "d75d427b888b3c7eeee4f6d6e34b5d120a17b371f07b28cf1af5ecb144246ffa"
+      }
+    },
+    {
+      "path": "skills/humanizer",
+      "type": "skill",
+      "id": "humanizer",
+      "task_reason": "Edit unnatural wording while preserving facts and uncertainty.",
+      "files": {
+        "README.md": "4f3f9414dc2b7605dc551a180fe9cd2de140f43373064d07ba87b5eceeba7fb8",
+        "SKILL.md": "d0b4ebb6c434813d3ae98bc3b8599e6f78d7e4f0bba23786e009ffc668808e53"
+      }
+    },
+    {
+      "path": "skills/zoom-out",
+      "type": "skill",
+      "id": "zoom-out",
+      "task_reason": "Orient an unfamiliar code module and its callers.",
+      "files": {
+        "SKILL.md": "8db099982dc896c9b8999cab8620e39e8dfc6807563c08c4b81bae24cc12804e"
+      }
+    },
+    {
+      "path": "skills/note-organizer",
+      "type": "skill",
+      "id": "note-organizer",
+      "task_reason": "Organize supplied notes; preserve actual host/script requirements.",
+      "files": {
+        "SKILL.md": "3d50d7277573abb08b3fbf0d1f43da7ad948e50195e25c25688bbb232ec97c66",
+        "scripts/joplin.sh": "8bcfdb688b058793a7d0a327d90b3200c214343b02eed3c1980e59526046437b",
+        "tips.md": "e86d1bec3e5b501be631b2530811d6aff31c064258f761e33303734ee36f3cc2"
+      }
+    },
+    {
+      "path": "skills/summarize",
+      "type": "skill",
+      "id": "summarize",
+      "task_reason": "Summarize supported inputs; missing CLI or network remains a readiness condition, not a risk verdict.",
+      "files": {
+        "SKILL.md": "bbbee05001141504b3fece2f365e0281aa3748214ce35bbb2a5ff5ed334fb5f0"
+      }
+    },
+    {
+      "path": "skills/skill-vetter",
+      "type": "skill",
+      "id": "skill-vetter",
+      "task_reason": "Support evidence-based capability inspection; never replace the governing standard or grant tools.",
+      "files": {
+        "SKILL.md": "293f0a0226528857c284fff62a1d1f71288ba959a01deb790007448f11a8c776"
+      }
+    }
+  ]
+}
