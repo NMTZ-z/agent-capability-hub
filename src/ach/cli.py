@@ -43,6 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    subparsers.add_parser("demo", help="add and index the two built-in examples offline")
     subparsers.add_parser("index", help="rebuild the SQLite index from library files")
     search = subparsers.add_parser("search", help="search capabilities")
     search.add_argument("query")
@@ -101,6 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     report_usage.add_argument("--blocker", choices=sorted(VALID_BLOCKERS), default="none")
     report_usage.add_argument("--evidence-ref", default=None)
     report_usage.add_argument("--event-id", default=None)
+    report_usage.add_argument("--read-binding", type=json.loads, help="exact JSON read binding for managed assets")
 
     usage_metrics = subparsers.add_parser(
         "usage-metrics", help="read local usage metrics without changing capability state"
@@ -239,8 +241,21 @@ def build_parser() -> argparse.ArgumentParser:
     uninstall.add_argument("skill_id")
     uninstall.add_argument("--destination", type=Path, required=True, help="parent directory owned by the Agent")
 
+    review = subparsers.add_parser("review-catalog", help="Report the bundled static review and optionally write a user-choice manifest; no acquisition")
+    review.add_argument("--catalog", type=Path, help="explicit alternative catalog; default is the packaged 724-item catalog")
+    review.add_argument("--write-release", type=Path, help="write a new release JSON (refuse overwrite)")
     subparsers.add_parser("doctor", help="check local Registry prerequisites")
+    first_choice = subparsers.add_parser('first-run-choice', help='Record the first-use choice, optionally fetching the fixed public source')
+    first_choice.add_argument('--choice', required=True, choices=['all', 'skip'])
+    first_choice.add_argument('--confirm', action='store_true', help='Record the operator explicit choice')
+    first_choice.add_argument('--fetch-remote', action='store_true', help='Download the fixed GitHub source after a new confirmed all choice')
+    first_choice.add_argument('--revisit', action='store_true', help='Explicitly request all after a previous skip')
     serve = subparsers.add_parser("serve", help="run the optional MCP adapter")
+    serve.add_argument("--maintainer-release", type=Path, action="append", default=[],
+                       help="approved local release JSON to expose for preview; repeatable; never implies trust")
+    serve.add_argument("--review-max-files", type=int, help="explicit complete-package file count bound (default 10000)")
+    serve.add_argument("--review-max-package-bytes", type=int, help="explicit complete-package byte bound (default 512 MiB)")
+    serve.add_argument("--review-max-file-bytes", type=int, help="explicit single-file byte bound (default 128 MiB)")
     serve.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
     serve.add_argument("--host", default="127.0.0.1", help="HTTP bind host; default is localhost")
     serve.add_argument("--port", type=int, default=8000, help="HTTP bind port; default is 8000")
@@ -323,6 +338,58 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # Doctor diagnoses invalid paths too; resolving a loop first would crash.
+    if args.command == "doctor":
+        return doctor(args.root)
+    if args.command == 'first-run-choice':
+        from .release_session import ReleaseSession
+
+        if args.fetch_remote and (args.choice != 'all' or not args.confirm):
+            print('--fetch-remote requires --choice all --confirm', file=sys.stderr)
+            return 2
+        try:
+            session = ReleaseSession(args.root)
+            result = session.operator_first_run(args.choice, confirm=args.confirm, revisit=args.revisit)
+            if args.fetch_remote and result['status'] == 'choice_recorded':
+                job_id = result['first_run']['job_id']
+                try:
+                    verified = session.review_library.resume(job_id, fetch_remote=True)
+                    result['acquisition'] = {key: verified[key] for key in
+                        ('acquisition_progress', 'acquisition_counts', 'package_configured', 'guide_available')}
+                except (OSError, ValueError, KeyError) as error:
+                    result['acquisition'] = {'status': 'start_failed', 'job_id': job_id, 'reason': str(error)}
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            acquisition = result.get('acquisition', {})
+            counts = acquisition.get('acquisition_counts', {})
+            return int(result['status'] == 'confirmation_required' or acquisition.get('status') == 'start_failed'
+                       or bool(counts.get('failed') or counts.get('pending_retry')))
+        except (OSError, ValueError) as error:
+            print(json.dumps({'status': 'error', 'message': str(error)}, ensure_ascii=False))
+            return 1
+    if args.command == "review-catalog":
+        from importlib.resources import files
+        from .review_catalog import build_review_release, summary
+        from .maintainer_results import digest
+        try:
+            catalog = json.loads(args.catalog.read_text(encoding="utf-8") if args.catalog else
+                                 files("ach").joinpath("resources/review-catalog.json").read_text(encoding="utf-8"))
+            release = build_review_release(catalog, release_id="workbuddy-static-review-20261023",
+                publisher="ACH maintainer", statement="使用者阅读审核方法与逐项备注后，自行选择完整固定版本资产；非运行认证、不授予执行权限。")
+            output = {**summary(release), "manifest_digest": digest(release),
+                      "next_step": "Read per-item remarks, then explicitly select through serve --maintainer-release and host confirmation"}
+            if args.write_release:
+                destination = args.write_release
+                if not destination.is_absolute() or destination.resolve() != destination:
+                    raise ValueError("release destination must be canonical absolute path")
+                with destination.open("x", encoding="utf-8") as stream:
+                    json.dump(release, stream, ensure_ascii=False, indent=2)
+                    stream.write("\n")
+                output["release_path"] = str(destination)
+            print(json.dumps(output, ensure_ascii=False, indent=2))
+            return 0
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
     root = args.root.resolve()
     if args.command in {"fetch-github-package", "import-package", "review-request", "review-package", "read-package"}:
         try:
@@ -365,6 +432,32 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as error:
             print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
             return 1
+    if args.command == "demo":
+        from importlib.resources import files
+
+        from .local_git_source import read_regular, safe_path, write_once
+
+        bundled = files("ach").joinpath("resources", "demo")
+        examples = {
+            "skills/meeting-summary-demo": "SKILL.md",
+            "experts/project-brief-demo": "PLAYBOOK.md",
+        }
+        try:
+            entries = {f"library/{entry}/{name}": bundled.joinpath(*entry.split("/"), name).read_bytes()
+                       for entry, body in examples.items() for name in ("manifest.toml", body)}
+            for path, contents in entries.items():
+                target = safe_path(root, root / path)
+                if target.exists() and read_regular(root, path)[0] != contents:
+                    raise ValueError(f"example path already has different content: {path}")
+            for path, contents in entries.items():
+                write_once(root, path, contents)
+            with CapabilityStore(root / "registry" / "capabilities.db") as store:
+                store.rebuild(index_repository(root))
+            print(json.dumps({"examples": list(examples)}, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
     if args.command == "index":
         capabilities = index_repository(root)
         with CapabilityStore(root / "registry" / "capabilities.db") as store:
@@ -376,6 +469,8 @@ def main(argv: list[str] | None = None) -> int:
                     "catalog_statuses": dict(sorted(Counter(item.catalog_status for item in capabilities).items())),
                     "readiness": dict(sorted(Counter(item.readiness for item in capabilities).items())),
                     "database": "registry/capabilities.db",
+                    **({"managed_entries_note": "已接入的共享能力通过 MCP search_capabilities 实时核验检索，不计入本次索引数量；CLI search 查询本地索引。"}
+                       if (root / '.review-choice-library' / 'entries').is_dir() else {}),
                 },
                 ensure_ascii=False,
             )
@@ -431,6 +526,7 @@ def main(argv: list[str] | None = None) -> int:
                 blocker=args.blocker,
                 evidence_ref=args.evidence_ref,
                 event_id=args.event_id,
+                read_binding=args.read_binding,
             )
         except (OSError, ValueError) as exc:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
@@ -560,20 +656,27 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(json.dumps(removed, ensure_ascii=False, indent=2))
         return 0
-    if args.command == "doctor":
-        return doctor(root)
     if args.command == "serve":
-        from .server.mcp_server import run_server
+        from .server.mcp_server import McpDependencyError, run_server
 
-        run_server(
-            root,
-            args.transport,
-            host=args.host,
-            port=args.port,
-            path=args.path,
-            codex_home=args.codex_home,
-            hermes_skills_root=args.hermes_skills_root,
-        )
+        try:
+            run_server(
+                root,
+                args.transport,
+                host=args.host,
+                port=args.port,
+                path=args.path,
+                maintainer_release_paths=args.maintainer_release,
+                **({"review_package_limits": {k: v for k, v in {
+                    "max_files": args.review_max_files, "max_package_bytes": args.review_max_package_bytes,
+                    "max_file_bytes": args.review_max_file_bytes}.items() if v is not None}}
+                   if any(v is not None for v in (args.review_max_files, args.review_max_package_bytes, args.review_max_file_bytes)) else {}),
+                codex_home=args.codex_home,
+                hermes_skills_root=args.hermes_skills_root,
+            )
+        except McpDependencyError as error:
+            print(error, file=sys.stderr)
+            return 2
         return 0
     if args.command == "codex":
         adapter = CodexAgentAdapter(args.home)
@@ -651,15 +754,34 @@ def _parse_cohort_member(value: str) -> dict[str, str]:
 
 def doctor(root: Path) -> int:
     checks: dict[str, str] = {}
-    checks["library"] = "ok" if (root / "library").is_dir() else "missing"
-    checks["config"] = "ok" if (root / "config" / "ach.toml").is_file() else "missing"
+    checks["root"] = "ok" if root.is_dir() else "not_directory" if root.exists() or root.is_symlink() else "missing"
+    library = root / "library"
+    config = root / "config" / "ach.toml"
+    # A new data root has no assets yet. Index/intake create their own directories;
+    # the optional project metadata is not a prerequisite for those operations.
+    checks["library"] = "ok" if library.is_dir() else "not_directory" if library.exists() or library.is_symlink() else "empty"
+    config_conflict = (config.exists() or config.is_symlink()
+                       or ((config.parent.exists() or config.parent.is_symlink()) and not config.parent.is_dir()))
+    checks["config"] = "ok" if config.is_file() else "not_file" if config_conflict else "optional_absent"
+    connection = None
     try:
         connection = sqlite3.connect(":memory:")
         connection.execute("CREATE VIRTUAL TABLE doctor_fts USING fts5(value)")
-        connection.close()
         checks["fts5"] = "ok"
     except sqlite3.Error:
         checks["fts5"] = "missing"
-    ok = all(value == "ok" for value in checks.values())
-    print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=2))
+    finally:
+        if connection is not None:
+            connection.close()
+    ok = all(value in {"ok", "empty", "optional_absent"} for value in checks.values())
+    next_steps = []
+    if checks["root"] != "ok":
+        next_steps.append("Create or select a new data directory, then rerun doctor; no files were created by this check.")
+    if checks["library"] == "not_directory" or checks["config"] == "not_file":
+        next_steps.append("Resolve the reported path type conflict without overwriting existing data.")
+    if checks["fts5"] != "ok":
+        next_steps.append("Use a Python build with SQLite FTS5 support.")
+    print(json.dumps({"ok": ok, "checks": checks, "next_steps": next_steps,
+                      "scope": "local prerequisites only; does not verify MCP connection or approve assets"},
+                     ensure_ascii=False, indent=2))
     return 0 if ok else 1

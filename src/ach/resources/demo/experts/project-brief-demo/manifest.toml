@@ -1,0 +1,23 @@
+id = "project-brief-demo"
+type = "expert"
+name = "Project brief guidance"
+description = "Write a project brief using supplied goals, scope, milestones, risks and acceptance criteria. 编写项目简报，列明目标、范围、里程碑和验收条件。"
+body = "PLAYBOOK.md"
+tags = ["项目简报", "项目", "范围", "里程碑", "context:project", "context:项目简报", "project", "brief", "scope", "milestones"]
+source = "ach-release-example"
+version = "1.0.0"
+trust_level = "reviewed"
+
+[permissions]
+filesystem_read = false
+filesystem_write = false
+network = false
+shell = false
+subprocess = false
+credentials = false
+
+[catalog]
+status = "enabled"
+readiness = "ready"
+execution_mode = "prompt_only"
+risk_flags = []

@@ -28,7 +28,6 @@ class FakeRunningServer:
 class DeploymentConfigurationTests(unittest.TestCase):
     def test_build_and_installed_versions_follow_runtime_source(self) -> None:
         config = tomllib.loads((ROOT / "pyproject.toml").read_text())
-        self.assertEqual(__version__, "0.3.0rc7")
         self.assertIn("version", config["project"]["dynamic"])
         self.assertEqual(config["tool"]["setuptools"]["dynamic"]["version"],
                          {"attr": "ach.__version__"})
@@ -56,7 +55,8 @@ class DeploymentConfigurationTests(unittest.TestCase):
 
         self.assertEqual(payload["Label"], "com.local.agent-capability-hub.mcp")
         self.assertIn("__ACH_PYTHON__", payload["ProgramArguments"])
-        self.assertIn("__HERMES_SKILLS_ROOT__", payload["ProgramArguments"])
+        self.assertEqual(payload["ProcessType"], "Interactive")
+        self.assertEqual(payload["ProgramArguments"][1:3], ["-I", "-B"])
         self.assertEqual(payload["ProgramArguments"][payload["ProgramArguments"].index("--host") + 1], "127.0.0.1")
         self.assertEqual(payload["ProgramArguments"][payload["ProgramArguments"].index("--port") + 1], "9601")
         self.assertEqual(payload["ProgramArguments"][payload["ProgramArguments"].index("--path") + 1], "/mcp")

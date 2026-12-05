@@ -64,3 +64,8 @@ class Capability:
     @property
     def path(self) -> Path:
         return Path(self.asset_path)
+
+
+@dataclass(frozen=True)
+class VerifiedMaintainerCapability(Capability):
+    """Ephemeral verified read snapshot. Never constructed by manifest/index loaders."""

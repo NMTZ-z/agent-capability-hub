@@ -48,7 +48,7 @@ def write_formal_asset(
 
 
 class FakeFastMCP:
-    def __init__(self, name: str, *, json_response: bool) -> None:
+    def __init__(self, name: str, *, json_response: bool, instructions: str = "") -> None:
         self.name = name
         self.json_response = json_response
         self._mcp_server = types.SimpleNamespace(version=None)
@@ -56,7 +56,7 @@ class FakeFastMCP:
 
     def tool(self, **kwargs: object):
         def register(function):
-            self.tools[function.__name__] = function
+            self.tools[function.__name__] = getattr(function, "__wrapped__", function)
             return function
 
         return register
@@ -70,7 +70,7 @@ class FakeMCPServer:
 
     def tool(self, **kwargs: object):
         def register(function):
-            self.tools[function.__name__] = function
+            self.tools[function.__name__] = getattr(function, "__wrapped__", function)
             return function
 
         return register
@@ -98,14 +98,15 @@ class McpResolverBehaviorTests(unittest.TestCase):
             contract = server.tools["get_capability_read_contract"]()
 
         self.assertEqual(contract["contract_id"], "ach.capability-read")
-        self.assertEqual(contract["contract_version"], "1.2.0")
+        self.assertEqual(contract["contract_version"], "2.0.0")
         self.assertEqual(contract["server_version"], __version__)
         self.assertIn("get_workflow", contract["read_tools"])
         self.assertIn("inspect_skill", contract["read_tools"])
         self.assertFalse(contract["identity"]["verified"])
         self.assertEqual(contract["authentication"]["http_server_authentication"], "not_provided")
         self.assertTrue(contract["recovery"]["client_owns_session"])
-        self.assertEqual(contract["recovery"]["resume_policy"], "exact_session_id_only")
+        self.assertEqual(contract["recovery"]["resume_policy"], "exact_session_id_only_for_legacy_protocols")
+        self.assertEqual(contract["recovery"]["modern_protocol"], "no_protocol_level_sessions")
 
     def test_read_contract_allowlist_matches_registered_read_tools(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -153,14 +154,14 @@ class McpResolverBehaviorTests(unittest.TestCase):
                 server = create_server(root)
             for operation in (
                 lambda: server.tools["search_capabilities"]("html"),
-                lambda: server.tools["resolve_task"]("生成 HTML", agent="sisi"),
+                lambda: server.tools["resolve_task"]("生成 HTML", agent="example-profile"),
                 lambda: server.tools["inspect_skill"]("html"),
             ):
                 operation()
                 self.assertFalse((root / "registry" / "usage.db").exists())
-            for agent, runtime in ((None, None), (" SiSi ", "hermes"),
+            for agent, runtime in ((None, None), (" Hermes:Demo-Profile ", "hermes"),
                                    ("lingxi", "generic_mcp"), ("gugu", "generic_mcp"),
-                                   ("小樱桃", "generic_mcp")):
+                                   ("测试助手", "generic_mcp")):
                 for name in ("inspect_skill", "get_expert_playbook", "get_workflow", "get_capability_card"):
                     with self.subTest(agent=agent, tool=name):
                         args = ("html", "skill") if name == "get_capability_card" else ("html",)
@@ -184,7 +185,7 @@ class McpResolverBehaviorTests(unittest.TestCase):
                             self.assertNotIn("body", result)
             self.assertFalse((root / "registry" / "usage.db").exists())
             before = server.tools["get_capability_card"]("html", "skill")
-            for index, agent in enumerate(("sisi", "lingxi", "小樱桃")):
+            for index, agent in enumerate(("example-profile", "lingxi", "测试助手")):
                 read = server.tools["inspect_skill"]("html", agent=agent)
                 report_args = read["usage_feedback"]["report_arguments"]
                 report = server.tools["report_usage"](**report_args, usage_mode="execution",
@@ -267,14 +268,14 @@ class McpResolverBehaviorTests(unittest.TestCase):
             ):
                 server = create_server(root)
                 report = server.tools["inspect_agent"]("unknown-agent")
-                cherry = server.tools["inspect_agent"]("小樱桃")
+                assistant = server.tools["inspect_agent"]("测试助手")
 
-            for item in (report, cherry):
+            for item in (report, assistant):
                 self.assertEqual(item["status"]["identity_source"], "caller_supplied")
                 self.assertFalse(item["status"]["identity_verified"])
                 self.assertFalse(item["status"]["profile_registration_checked"])
                 self.assertFalse(item["status"]["host_runtime_checked"])
-            self.assertEqual(cherry["status"]["profile"], "小樱桃")
+            self.assertEqual(assistant["status"]["profile"], "测试助手")
             self.assertFalse((root / "registry" / "usage.db").exists())
 
             self.assertTrue(report["supported"])
@@ -527,7 +528,7 @@ class McpResolverBehaviorTests(unittest.TestCase):
 
             self.assertEqual(card["id"], "catalog-skill")
             self.assertNotIn("body", card)
-            self.assertEqual([item["id"] for item in results], ["catalog-skill"])
+            self.assertEqual([item["id"] for item in results["items"]], ["catalog-skill"])
 
     def test_mcp_usage_feedback_is_append_only_and_metrics_are_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

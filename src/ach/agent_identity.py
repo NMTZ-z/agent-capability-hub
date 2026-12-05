@@ -2,24 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 
 CODEX = "codex"
 HERMES = "hermes"
 GENERIC_MCP = "generic_mcp"
 
-# Agent Home members that run on Hermes profiles.  The profile is an identity
-# label, not a new filesystem platform or a second Skill installation root.
-HERMES_PROFILES = frozenset(
-    {
-        "sisi",
-        "lili",
-        "susu",
-        "xixi",
-        "yaoyao",
-        "vivi",
-        "dayingtao",
-    }
-)
+# Named profiles declare their runtime instead of relying on private aliases.
+_HERMES_PROFILE = re.compile(r"hermes:[a-z0-9][a-z0-9_-]*")
 
 
 def normalize_agent(agent: str) -> str:
@@ -34,7 +25,7 @@ def runtime_agent(agent: str) -> str:
     normalized = normalize_agent(agent)
     if normalized == CODEX:
         return CODEX
-    if normalized == HERMES or normalized in HERMES_PROFILES:
+    if normalized == HERMES or _HERMES_PROFILE.fullmatch(normalized):
         return HERMES
     # Unknown runtimes can consume ACH through read-only MCP, but do not get
     # a guessed local Skill directory or installation target.

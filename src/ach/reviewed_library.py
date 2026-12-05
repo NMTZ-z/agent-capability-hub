@@ -16,10 +16,59 @@ import uuid
 from .attachment_policy import processing_requirements
 from .importer.workbuddy import _find_expert_body, _find_skill_body
 from .package_intake import PackageInbox
-from .package_review import inspect_package, review_package, _digest, _read_regular
+from .package_review import STANDARD, inspect_package, review_package, _digest, _read_regular
 from .registry.indexer import index_repository
 from .registry.manifest import load_capability
 from .registry.store import CapabilityStore
+
+
+def _fsync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) |
+                         getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _mkdirs_durable(path):
+    path = Path(path)
+    missing = []
+    current = path
+    while True:
+        if current.is_symlink():
+            raise ValueError("directory symlink refused")
+        if current.exists():
+            if not current.is_dir():
+                raise ValueError("directory path is not a directory")
+            break
+        missing.append(current)
+        if current.parent == current:
+            raise OSError("directory root does not exist")
+        current = current.parent
+    for directory in reversed(missing):
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            pass
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError("directory path changed during creation")
+        _fsync_directory(directory.parent)
+
+
+def _fsync_directory_tree(path):
+    path = Path(path)
+
+    def raise_walk_error(error):
+        raise error
+
+    for directory, dirs, _ in os.walk(path, topdown=False, followlinks=False, onerror=raise_walk_error):
+        current = Path(directory)
+        if current.is_symlink():
+            raise ValueError("directory symlink refused")
+        if any((current / name).is_symlink() for name in dirs):
+            raise ValueError("directory symlink refused")
+        _fsync_directory(current)
 
 
 def _json(path, value):
@@ -72,9 +121,12 @@ class ReviewedLibrary:
         self.requests = self.inbox.base / "imports"
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, lock_name="admission.lock"):
+        if (lock_name not in {"admission.lock", "onboarding.lock", "source-update.lock"}
+                and not re.fullmatch(r"background-[0-9a-f]{64}\.lock", lock_name)):
+            raise ValueError("unsupported library lock")
         self.inbox._safe(self.inbox.base).mkdir(parents=True, exist_ok=True)
-        lock = self.inbox._safe(self.inbox.base / "admission.lock")
+        lock = self.inbox._safe(self.inbox.base / lock_name)
         # Keep one stable inode: unlinking a flock file lets another process
         # create a second lock while a waiter still holds the original inode.
         # Kernel locks are released on process death, unlike an O_EXCL sentinel.
@@ -85,7 +137,7 @@ class ReviewedLibrary:
             except BlockingIOError as error:
                 raise ValueError("an admission writer is active; do not automatically retry writes") from error
             try:
-                yield
+                yield descriptor
             finally:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
         finally:
@@ -203,6 +255,11 @@ class ReviewedLibrary:
 
     def prepare_workbuddy(self, source: Path, *, source_identity=None):
         source=Path(source)
+        collections = [source / plural for plural in ("experts", "skills")]
+        if (source.is_symlink() or not source.is_dir()
+                or any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in collections)
+                or not any(p.is_dir() for p in collections)):
+            raise ValueError("Select the snapshot root containing experts/ or skills/ (or both); use prepare_package_import for a single selected package.")
         items=[]
         for plural,kind in [("experts","expert"),("skills","skill")]:
             parent=source/plural
@@ -217,6 +274,8 @@ class ReviewedLibrary:
                     except (OSError,ValueError) as error:
                         items.append({"status":"needs_source","security_assessment":"not_assessed","capability_type":kind,"capability_id":package.name,
                                       "issues":[str(error)],"formal_library_entry":False,"execution_authorized":False})
+        if not items:
+            raise ValueError("The selected snapshot contains no Skill or Expert package directories; nothing was admitted.")
         return {"total":len(items),"items":items,"admitted":sum(r["status"]=="admitted" for r in items),
                 "needs_review":sum(r["status"]=="needs_review" for r in items),
                 "unsupported":sum(r["status"]=="unsupported" for r in items),
@@ -289,6 +348,9 @@ class ReviewedLibrary:
         ident=metadata["capability_id"];kind=metadata["capability_type"]
         parent=self.inbox._safe(self.root/"library"/("skills" if kind=="skill" else "experts"))
         target=self.inbox._safe(parent/ident)
+        release_target=self.inbox._safe(self.root/".maintainer-library"/"entries"/("skills" if kind=="skill" else "experts")/ident)
+        if release_target.exists():
+            return {**self._result(metadata,result),"status":"conflict","issues":["existing maintainer release entry is not overwritten"]}
         if target.exists():
             if not self._same_existing(target,metadata,result):
                 return {**self._result(metadata,result),"status":"conflict","issues":["existing library entry is not overwritten"]}
@@ -317,6 +379,22 @@ class ReviewedLibrary:
             return {**self._result(metadata,result),"status":"admission_failed","issues":[str(error)]}
         return {**self._result(metadata,result),"status":"admitted","formal_library_entry":True,
                 "library_path":str(target.relative_to(self.root)),"changed":True}
+
+    def matching_description(self, capability):
+        """Read the purpose bound to the catalog. The selected package is checked by read()."""
+        path = self.inbox._safe(self.root / capability.asset_path / "review.json")
+        if not path.is_file():
+            raise ValueError("missing reviewed purpose")
+        record = json.loads(path.read_text())
+        metadata = capability.source_metadata
+        if (not isinstance(record, dict)
+                or record.get("asset_digest") != metadata.get("asset_digest")
+                or record.get("standard_digest") != metadata.get("standard_digest")
+                or record.get("standard_digest") != _digest(STANDARD)
+                or not isinstance(record.get("usable_core"), str)
+                or not record["usable_core"].strip()):
+            raise ValueError("reviewed purpose is stale or invalid")
+        return record["usable_core"]
 
     def read(self, capability_id, capability_type, *, host=None, action_permissions=None):
         ident=_component(capability_id)

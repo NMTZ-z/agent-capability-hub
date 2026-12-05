@@ -1,7 +1,6 @@
 import contextlib
 import io
 import json
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +13,7 @@ class ReleaseExamplesTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "demo"
-        shutil.copytree(Path(__file__).resolve().parents[1] / "examples/demo", self.root)
+        self.cli("demo")
 
     def cli(self, *args):
         output = io.StringIO()
@@ -32,6 +31,10 @@ class ReleaseExamplesTests(unittest.TestCase):
         result = self.cli("resolve", "Summarize meeting notes and action items")
         self.assertEqual([x["id"] for x in result["selected"]], ["meeting-summary-demo"])
 
+    def test_chinese_meeting_task_uses_the_offline_example(self):
+        result = self.cli("resolve", "帮我把会议记录整理成会议纪要，列出决定和行动项")
+        self.assertEqual([x["id"] for x in result["selected"]], ["meeting-summary-demo"])
+
     def test_project_query_selects_only_relevant_expert(self):
         result = self.cli("resolve", "Write a project brief with goals scope and milestones")
         self.assertEqual([x["id"] for x in result["selected"]], ["project-brief-demo"])
@@ -40,6 +43,14 @@ class ReleaseExamplesTests(unittest.TestCase):
         result = self.cli("resolve", "Compute orbital mechanics for a satellite trajectory")
         self.assertEqual(result["selected"], [])
         self.assertTrue(result["missing"])
+
+    def test_demo_is_repeatable_and_refuses_to_replace_a_changed_file(self):
+        self.assertEqual(len(self.cli("demo")["examples"]), 2)
+        p = self.root / "library/skills/meeting-summary-demo/SKILL.md"
+        p.write_text("# Local notes")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["--root", str(self.root), "demo"]), 1)
+        self.assertEqual(p.read_text(), "# Local notes")
 
     def test_unreviewed_fixture_is_not_selected(self):
         p = self.root / "library/skills/meeting-summary-demo/manifest.toml"

@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 from typing import Any, Iterable
 
 from .agent_identity import GENERIC_MCP, normalize_agent, runtime_agent
-from .registry.models import Capability
+from .registry.models import Capability, VerifiedMaintainerCapability
 
 
 MAX_WORKFLOWS = 1
@@ -17,6 +17,8 @@ MAX_REJECTED_CANDIDATES = 20
 MIN_MATCH_SCORE = 8
 
 _TYPE_ORDER = {"workflow": 0, "expert": 1, "skill": 2, "recipe": 3}
+_REVIEW_CHOICE_ADMISSION_KINDS = {"review_choice_v1", "review_choice_version_v1"}
+_SUPPLIED_TEXT_ADMISSION_KINDS = _REVIEW_CHOICE_ADMISSION_KINDS | {"agent_review_v1"}
 _SELECTION_LIMITS = {
     "workflow": MAX_WORKFLOWS,
     "expert": MAX_EXPERTS,
@@ -26,6 +28,7 @@ _FIELD_WEIGHTS = {
     "id": 6,
     "name": 6,
     "tags": 5,
+    "purpose_role_context": 4,
     "domains": 5,
     "description": 3,
     "body": 1,
@@ -49,8 +52,29 @@ _LOW_SIGNAL_TOKENS = {
     "户提",
     "供的",
 }
+_ENGLISH_FUNCTION_TOKENS = {
+    "a", "an", "the", "of", "for", "to", "with", "and", "or", "in",
+    "on", "at", "by", "from", "into", "as", "is", "are", "was", "were",
+    "be", "been", "being", "do", "does", "did", "can", "could", "will",
+    "would", "should", "this", "that", "these", "those", "it", "its",
+}
+_TASK_PHRASE_ALIASES = (
+    ("去掉", "去除"),
+    ("customer support", "customer service"),
+    ("customer service", "customer support"),
+)
+_AI_WRITING_PATTERN_MARKER = "ai-writing-patterns"
+_FEEDBACK_ANALYSIS_MARKER = "@user-feedback-analysis"
 _ASCII_TOKEN = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", flags=re.IGNORECASE)
 _CJK_SEQUENCE = re.compile(r"[\u3400-\u9fff]+")
+_GENERIC_TASK_TOKENS = {
+    "help", "handle", "manage", "need", "want", "please", "complete", "finish", "perform", "task", "tasks",
+    "i", "me", "my", "mine", "you", "your", "yours", "we", "us", "our", "ours",
+    "they", "them", "their", "theirs", "he", "him", "his", "she", "her", "hers",
+    "myself", "yourself", "yourselves", "ourselves", "themselves", "himself", "herself", "itself",
+    "only", "more", "less", "fewer", "most", "least", "than",
+    "exactly", "approximately", "roughly", "nearly", "almost", "about", "around",
+}
 # Known platform markers for body-only capabilities that may be consumed
 # through a read-only MCP path. Keep this list explicit so a generic word
 # such as "design" cannot act as a cross-platform compatibility signal.
@@ -63,10 +87,18 @@ _READ_ONLY_MCP_MARKER_GROUPS = (
     frozenset(("webxr",)),
     frozenset(("swiftterm", "terminal")),
 )
-# These can support ranking after a domain cue exists, but cannot establish
-# relevance on their own. Keep them out of the scoring stop list so existing
-# rankings among relevant candidates remain stable.
-_CONTEXT_WEAK_TOKENS = _LOW_SIGNAL_TOKENS | {
+# These cannot establish relevance on their own. Field scoring still applies;
+# managed sources score only evidence admitted by their declared purpose.
+_CONTEXT_WEAK_TOKENS = _LOW_SIGNAL_TOKENS | _GENERIC_TASK_TOKENS | {
+    "user", "users", "feedback", "english", "not", "analyze", "analyse", "analysis", "analyzing", "analysing",
+    "prioritize", "prioritise", "prioritizing", "prioritising",
+    "review", "reviewing", "reviewed", "give", "group", "groups", "grouping", "cluster", "clusters", "clustering",
+    "remove", "去掉", "去除",
+    "使用", "介绍", "数字", "文字", "中文", "产品", "项目", "目标", "说明",
+    "获取", "当前", "流程", "首次",
+    "use", "usage", "introduction", "intro", "number", "numbers", "text",
+    "chinese", "product", "project", "target", "description", "acquisition",
+    "current", "flow", "writing", "write", "plan", "first", "result", "results",
     "检查", "审查", "安全", "约束", "输出", "输入", "信息", "事实",
     "最小", "缺失", "区分", "修改", "要求", "实和", "息提", "和输", "和缺",
     "一致", "致性", "一致性",
@@ -74,7 +106,57 @@ _CONTEXT_WEAK_TOKENS = _LOW_SIGNAL_TOKENS | {
     "结果", "假设", "数据", "能力", "验证", "测试", "风险",
     "方案", "清单", "分析", "进行",
 }
+_FEEDBACK_WEAK_TOKENS = {"customer", "customers", "recurring", "theme", "themes"}
 _CONTEXT_TAG_PREFIX = "context:"
+_GENERIC_PROFESSION_TOKENS = {
+    "expert", "assistant", "agent", "specialist", "advisor", "consultant",
+    "extractor", "writer", "designer", "developer", "engineer", "helper",
+    "专家", "助手", "智能体", "顾问", "工程师", "设计师", "开发者",
+}
+
+# Everyday phrasing can describe a task without words used in the source
+# language. These patterns pair a bounded request with a declared purpose.
+_MEETING_INPUT = re.compile(r"会议(?:纪要|记录|内容|转写)|会后记录|开会.{0,12}(?:聊|记录|内容)")
+_MEETING_ACTION = re.compile(r"整理|理一理|梳理|总结|汇总|提取|提炼|分开写")
+_PROSE_INPUT = re.compile(r"(?:这|那|以下|下面)(?:一?[段份条])?(?:内部)?(?:通知|话|文字|文本|文案|原文|草稿)|(?:把|将)通知")
+_PROSE_ACTION = re.compile(r"润色|说得(?:更|顺|自然)|(?:改|写)得(?:更|自然|顺|简洁)")
+_SOURCE_LABEL = re.compile(r"(?:(?:原文|材料)(?:如下)?|记录如下)\s*[:：]")
+_OTHER_MEETING_OUTPUT = re.compile(r"(?:整理|改写|做|写|生成)(?:成|为)?(?:一份|一篇)?(?:[周月季年]报|报告|简报|通知|邮件)")
+_NEGATED_TEXT_CLAUSE = re.compile(
+    r"(^|[,;.!?\n，。；！？])\s*(?:请|先|也|暂时)*(?:不(?:要|用|必|需要|再)|无需|别)\s*再?"
+    r"(?:整理|梳理|总结|汇总|提取|润色|改写)[^,;.!?\n，。；！？]*"
+)
+_SUPPLIED_TEXT_PURPOSES = {
+    "meeting notes": re.compile(
+        r"(?:会议(?:纪要|记录|行动项).{0,12}(?:提取|整理|归纳)|"
+        r"(?:提取|整理|总结|归纳).{0,12}会议(?:纪要|记录|行动项)|"
+        r"\b(?:extract\w*|summari[sz]\w*)\b[^.!?]{0,100}\b(?:meeting|transcripts?)\b)",
+        re.IGNORECASE,
+    ),
+    "prose editing": re.compile(
+        r"(?:润色[^。]{0,32}(?:自然|表达|文字)|(?:自然|表达|文字)[^。]{0,32}润色|"
+        r"\b(?:edit(?:ing)?|polish(?:ing)?|rewrit(?:e|ing))\b[^.!?]{0,40}\b(?:text|prose|copy)\b"
+        r"[^.!?]{0,50}\b(?:natural|human-written|clarity)\b)",
+        re.IGNORECASE,
+    ),
+}
+
+
+def _supplied_text_purpose(request: str) -> str | None:
+    if _MEETING_INPUT.search(request) and _MEETING_ACTION.search(request) and not _OTHER_MEETING_OUTPUT.search(request):
+        return "meeting notes"
+    if (_PROSE_INPUT.search(request) and _PROSE_ACTION.search(request)
+            and not re.search(r"翻译|考试|学术论文|广告|营销", request)):
+        return "prose editing"
+    return None
+
+
+def _matches_supplied_text_purpose(capability: Capability, purpose: str) -> bool:
+    metadata = capability.source_metadata
+    descriptions = metadata.get("purpose_descriptions", [capability.description])
+    roles = metadata.get("purpose_role_context", [])
+    return any(isinstance(value, str) and _SUPPLIED_TEXT_PURPOSES[purpose].search(value[:800])
+               for group in (descriptions, roles) if isinstance(group, (list, tuple)) for value in group)
 
 
 def _anchor_groups(*groups: tuple[str, ...]) -> tuple[frozenset[str], ...]:
@@ -341,17 +423,61 @@ def resolve_task(
     if normalized_agent is not None:
         normalized_agent = normalize_agent(normalized_agent)
 
-    task_tokens = _tokenize(normalized_task)
-    context_tokens = task_tokens | ({"小红书"} if "小红书" in normalized_task else set())
+    capabilities = tuple(capabilities)
+    identifiers = sorted({unicodedata.normalize("NFKC", item.id).lower() for item in capabilities if item.id},
+                         key=lambda value: (-len(value), value))
+    identifier_pattern = "|".join(re.escape(value) for value in identifiers) or r"(?!)"
+    literal_pattern = "|".join(re.escape(value) for value in identifiers if value.startswith('@')) or r"(?!)"
+    task_input, quoted_references = _hide_task_material(normalized_task.lower(), capabilities)
+    quoted_pattern = "|".join(re.escape(value) for value in quoted_references) or r"(?!)"
+    reference_pattern = re.compile(
+        rf"(?P<quoted>{quoted_pattern})|(?<![\w-])(?:"
+        rf"(?P<literal>{literal_pattern})(?![\w-]|\.\w)|@(?P<id>{identifier_pattern})(?![\w-]|\.\w))")
+    task_contexts = []
+    for part in _task_parts(task_input):
+        part = _NEGATED_TEXT_CLAUSE.sub(r"\1", part)
+        references = set()
+        for match in reference_pattern.finditer(part):
+            if match.group('quoted') is not None:
+                references.update(quoted_references[match.group('quoted')])
+            else:
+                references.add((None, match.group('literal') or match.group('id')))
+        purpose = reference_pattern.sub(' ', part)
+        purpose = re.sub(r"(?:现成|现有|已经写好|已写好)的?会议(?:纪要|记录)(?=\s*(?:发给|发送|转发))",
+                         " ", purpose)
+        tokens = _task_tokens(purpose)
+        task_contexts.append((part, tokens, tokens | ({"小红书"} if "小红书" in purpose else set()),
+                              references, _supplied_text_purpose(purpose)))
+    context_tokens = set().union(*(context for _, _, context, _, _ in task_contexts))
     evaluations: list[_Evaluation] = []
     for capability in capabilities:
-        score, evidence = _match(capability, task_tokens)
-        if not _has_task_context(capability, context_tokens):
-            score, evidence = 0, ()
+        score, evidence, matched_context = 0, (), context_tokens
+        for part, tokens, context, references, purpose in task_contexts:
+            identifier = unicodedata.normalize("NFKC", capability.id).lower()
+            explicit = (None, identifier) in references or (capability.type, identifier) in references
+            # An explicit selector contributes tokens only to its referenced identity.
+            candidate_tokens = tokens | ({identifier} | _tokenize(identifier) if explicit else set())
+            candidate_context = context | candidate_tokens | ({"小红书"} if explicit and "小红书" in identifier else set())
+            implicit_id = (not explicit and identifier == _FEEDBACK_ANALYSIS_MARKER
+                            and not re.search(r"(?<![\w-])@user-feedback-analysis(?![\w-])", part))
+            # shortcut: generic-word IDs need @, quoted references, or a standalone selector; extend with scope cases.
+            if identifier in _GENERIC_TASK_TOKENS:
+                implicit_id = not (explicit or re.search(
+                    rf"\b(?:use|using|via|with)\s+{re.escape(identifier)}\s*(?=$|[,;.!?])", part))
+            scoped = (purpose is not None and not explicit and identifier not in tokens
+                      and capability.source_metadata.get("admission_kind") in _SUPPLIED_TEXT_ADMISSION_KINDS)
+            if scoped and not _matches_supplied_text_purpose(capability, purpose):
+                continue
+            candidate_score, candidate_evidence = _match(capability, candidate_tokens, implicit_id)
+            if scoped:
+                candidate_score = max(MIN_MATCH_SCORE, candidate_score)
+                candidate_evidence = (*candidate_evidence, f"matched declared purpose: {purpose}")
+            if candidate_score > score and (scoped or _has_task_context(capability, candidate_context, implicit_id)):
+                score, evidence, matched_context = candidate_score, candidate_evidence, candidate_context
         reason = _eligibility_reason(
             capability,
             normalized_agent,
-            task_tokens=context_tokens,
+            task_tokens=matched_context,
             include_pilot=include_pilot,
         )
         evaluations.append(_Evaluation(capability, score, evidence, reason))
@@ -448,7 +574,8 @@ def _eligibility_reason(
 ) -> str | None:
     if capability.trust_level == "blocked":
         return "blocked"
-    if capability.trust_level not in {"reviewed", "trusted"}:
+    if (capability.trust_level not in {"reviewed", "trusted"}
+            and not _is_confirmed_review_choice_version(capability)):
         return "not_formal_or_unreviewed"
     if not _is_formal_asset(capability):
         return "not_formal_or_unreviewed"
@@ -503,35 +630,93 @@ def _has_read_only_mcp_context(capability: Capability, task_tokens: set[str]) ->
     return bool(markers & task_tokens)
 
 
-def _has_task_context(capability: Capability, task_tokens: set[str]) -> bool:
+def _context_weak_tokens(task_tokens: set[str]) -> set[str]:
+    feedback_translation = bool({"feedback", "comment", "comments"} & task_tokens) and any(
+        token.startswith("translat") for token in task_tokens
+    )
+    return _CONTEXT_WEAK_TOKENS | (
+        _FEEDBACK_WEAK_TOKENS if _FEEDBACK_ANALYSIS_MARKER in task_tokens or feedback_translation else set()
+    )
+
+
+def _has_english_context_support(value_tokens: set[str], task_tokens: set[str], source_text: str) -> bool:
+    """Corroborate English overlaps when a task supplies multiple domain cues."""
+
+    if {_FEEDBACK_ANALYSIS_MARKER, _AI_WRITING_PATTERN_MARKER} & value_tokens & task_tokens:
+        return True
+    task_words = _singularize_english_tokens({token for token in task_tokens if token.isascii()})
+    value_words = _singularize_english_tokens({token for token in value_tokens if token.isascii()})
+    domain_words = task_words - _context_weak_tokens(task_tokens) - _ENGLISH_FUNCTION_TOKENS
+    acronyms = {term.lower() for term in re.findall(r"\b[A-Z][A-Z0-9]{1,4}\b", source_text)}
+    if domain_words & value_words & acronyms:
+        return True
+    supporting_words = (task_words & value_words) - _LOW_SIGNAL_TOKENS - _ENGLISH_FUNCTION_TOKENS - _GENERIC_TASK_TOKENS
+    return len(supporting_words) >= min(2, len(domain_words))
+
+
+def _has_task_context(capability: Capability, task_tokens: set[str], implicit_id: bool) -> bool:
     """Require a descriptive cue, not body boilerplate or an ID fragment."""
 
-    if capability.id.lower() in task_tokens:
+    if not implicit_id and capability.id.lower() in task_tokens:
         return True
-    # A trailing boundary/checklist clause does not define the task domain
-    # (e.g. ecommerce copy includes an advertising check, not ad strategy).
-    description = re.split(r"[;；]|[，,]\s*(?:并|不|本版本)", capability.description, maxsplit=1)[0]
-    description_tokens = _tokenize(description)
-    # Plural nouns in English descriptions may corroborate a singular ID
-    # fragment (prompt/prompts); this does not alter the ranking score.
-    description_tokens.update(
-        token[:-1] for token in tuple(description_tokens)
-        if token.isascii() and token.endswith("s") and len(token) > 4
-        and not token.endswith(("ss", "is", "us"))
-    )
-    context_tokens = set(description_tokens)
-    for tag in capability.tags:
-        normalized = unicodedata.normalize("NFKC", tag).lower()
-        # Whole tags are context; partial tags require corroboration in the
-        # description. 压力测试 alone must not match a pressure vessel task.
-        context_tokens.add(normalized)
-    if not any(
-        token not in _CONTEXT_WEAK_TOKENS and not _is_single_cjk_token(token)
-        and not (_CJK_SEQUENCE.fullmatch(token) and
-                 (token[0] in "的和与及为把给用从对按先再" or token[-1] in "的和与及为把给用从对按先再"))
-        for token in task_tokens & context_tokens
-    ):
-        return False
+    weak_tokens = _context_weak_tokens(task_tokens)
+    declared_match = _declared_purpose_match(capability, task_tokens, implicit_id)
+    if declared_match is not None:
+        matches, compact = declared_match
+        if not matches and not compact:
+            return False
+    else:
+        # A trailing boundary/checklist clause does not define the task domain
+        # (e.g. ecommerce copy includes an advertising check, not ad strategy).
+        description = re.split(r"[;；]|[，,]\s*(?:并|不|本版本)", capability.description, maxsplit=1)[0]
+        description_tokens = _tokenize(description)
+        context_texts = [description, *capability.tags]
+        # Plural nouns in English descriptions may corroborate a singular ID
+        # fragment (prompt/prompts); this does not alter the ranking score.
+        description_tokens.update(
+            token[:-1] for token in tuple(description_tokens)
+            if token.isascii() and token.endswith("s") and len(token) > 4
+            and not token.endswith(("ss", "is", "us"))
+        )
+        context_tokens = set(description_tokens)
+        for tag in capability.tags:
+            normalized = unicodedata.normalize("NFKC", tag).lower()
+            # Whole tags are context; partial tags require corroboration in the
+            # description. 压力测试 alone must not match a pressure vessel task.
+            context_tokens.add(normalized)
+        purpose_roles = capability.source_metadata.get("purpose_role_context")
+        if isinstance(purpose_roles, (list, tuple)) and all(isinstance(role, str) for role in purpose_roles):
+            context_texts.extend(purpose_roles)
+            role_tokens: set[str] = set()
+            for role in purpose_roles:
+                role_tokens.update(_profession_context_tokens(role))
+            role_tokens.difference_update(weak_tokens | _ENGLISH_FUNCTION_TOKENS)
+            role_tokens = {token for token in role_tokens if not _is_single_cjk_token(token)}
+            context_tokens.update(role_tokens)
+        context_matches = {
+            token for token in task_tokens & context_tokens
+            if token not in (weak_tokens | _ENGLISH_FUNCTION_TOKENS)
+            and not _is_single_cjk_token(token)
+            and not (_CJK_SEQUENCE.fullmatch(token) and
+                     (token[0] in "的和与及为把给用从对按先再" or token[-1] in "的和与及为把给用从对按先再"))
+        }
+        has_context = bool(context_matches)
+        if has_context and not any(_CJK_SEQUENCE.fullmatch(token) for token in context_matches):
+            has_context = _has_english_context_support(context_tokens, task_tokens, " ".join(context_texts))
+        if (not has_context and _is_formal_asset(capability)
+                and capability.trust_level in {"reviewed", "trusted"}
+                and capability.source_metadata.get("admission_kind") not in _REVIEW_CHOICE_ADMISSION_KINDS):
+            weak_tag_matches = {
+                frozenset(tag_tokens)
+                for tag in capability.tags
+                if (tag_tokens := _context_anchor_tokens(tag))
+                and tag_tokens & _CONTEXT_WEAK_TOKENS
+                and tag_tokens - _GENERIC_TASK_TOKENS - _ENGLISH_FUNCTION_TOKENS
+                and tag_tokens <= task_tokens
+            }
+            has_context = len(weak_tag_matches) >= 2
+        if not has_context and not _has_compact_purpose_overlap(capability.description, task_tokens):
+            return False
 
     # Normalized bulk cohorts may declare their own explicit context anchors
     # in metadata.  Treat these as alternatives and require one complete
@@ -546,8 +731,15 @@ def _has_task_context(capability: Capability, task_tokens: set[str]) -> bool:
     if context_anchors and not any(anchor <= task_tokens for anchor in context_anchors):
         return False
 
-    anchors = _CONTEXT_ANCHORS.get(f"{capability.type}:{capability.id}")
-    if anchors is None:
+    purpose_evidence = capability.source_metadata.get("purpose_evidence")
+    declared_purpose = (
+        capability.source_metadata.get("admission_kind") in _REVIEW_CHOICE_ADMISSION_KINDS
+        and isinstance(purpose_evidence, dict)
+        and isinstance(purpose_evidence.get("fields"), list)
+        and bool(purpose_evidence["fields"])
+    )
+    anchors = None if declared_purpose else _CONTEXT_ANCHORS.get(f"{capability.type}:{capability.id}")
+    if anchors is None and not declared_purpose:
         anchors = _CONTEXT_ANCHORS.get(capability.id)
     if anchors is None:
         return True
@@ -560,15 +752,45 @@ def _has_task_context(capability: Capability, task_tokens: set[str]) -> bool:
 
 
 def _is_formal_asset(capability: Capability) -> bool:
+    if isinstance(capability, VerifiedMaintainerCapability):
+        return True  # In-memory verified snapshot; serialized source flags cannot confer this type.
     parts = PurePosixPath(capability.asset_path.replace("\\", "/")).parts
     return bool(parts) and parts[0] == "library"
 
 
-def _match(capability: Capability, task_tokens: set[str]) -> tuple[int, tuple[str, ...]]:
+def _is_confirmed_review_choice_version(capability: Capability) -> bool:
+    """Admit only a freshly revalidated, confirmed V2 guidance snapshot."""
+
+    metadata = capability.source_metadata
+    manifest_digest = metadata.get("manifest_digest")
+    return (
+        isinstance(capability, VerifiedMaintainerCapability)
+        and capability.trust_level == "user_selected_unreviewed"
+        and metadata.get("admission_kind") == "review_choice_version_v1"
+        and metadata.get("version_review_status") == "unreviewed"
+        and metadata.get("old_review_inherited") is False
+        and isinstance(manifest_digest, str)
+        and len(manifest_digest) == 64
+        and all(character in "0123456789abcdef" for character in manifest_digest)
+        and capability.source_id == manifest_digest
+    )
+
+
+def _match(capability: Capability, task_tokens: set[str], implicit_id: bool) -> tuple[int, tuple[str, ...]]:
+    declared_match = _declared_purpose_match(capability, task_tokens, implicit_id)
+    if declared_match is not None and not declared_match[0]:
+        return (MIN_MATCH_SCORE, ("matched compact purpose description",)) if declared_match[1] else (0, ())
+    role_values = capability.source_metadata.get("purpose_role_context")
+    role_tokens = (
+        set().union(*(_profession_context_tokens(role) for role in role_values))
+        if isinstance(role_values, (list, tuple)) and all(isinstance(role, str) for role in role_values)
+        else set()
+    )
     fields = (
         ("id", capability.id),
         ("name", capability.name),
         ("tags", " ".join(capability.tags)),
+        ("purpose_role_context", " ".join(sorted(role_tokens))),
         ("domains", " ".join(capability.domains)),
         ("description", capability.description),
         ("body", capability.body),
@@ -580,7 +802,10 @@ def _match(capability: Capability, task_tokens: set[str]) -> tuple[int, tuple[st
             (
                 token
                 for token in task_tokens & _tokenize(value)
-                if not _is_single_cjk_token(token) and token not in _LOW_SIGNAL_TOKENS
+                if not _is_single_cjk_token(token)
+                and token not in (_LOW_SIGNAL_TOKENS | _ENGLISH_FUNCTION_TOKENS)
+                and not (field_name == "id" and token == _FEEDBACK_ANALYSIS_MARKER)
+                and (declared_match is None or token in declared_match[0])
             ),
             key=lambda token: (-len(token), token),
         )
@@ -588,13 +813,138 @@ def _match(capability: Capability, task_tokens: set[str]) -> tuple[int, tuple[st
             continue
         bounded_matches = matches[:8]
         field_score = sum(2 if len(token) > 1 else 1 for token in bounded_matches)
-        score += _FIELD_WEIGHTS[field_name] * field_score
+        field_weight = _FIELD_WEIGHTS[field_name]
+        purpose_evidence = capability.source_metadata.get("purpose_evidence")
+        if (
+            field_name == "description"
+            and capability.source_metadata.get("admission_kind") in _REVIEW_CHOICE_ADMISSION_KINDS
+            and isinstance(purpose_evidence, dict)
+            and isinstance(purpose_evidence.get("fields"), list)
+            and bool(purpose_evidence["fields"])
+        ):
+            # Explicit, source-backed purpose descriptions carry more weight
+            # than generic body guidance, while remaining evidence-based.
+            field_weight *= 2
+        score += field_weight * field_score
         evidence.append(f"matched {field_name}: {', '.join(bounded_matches)}")
     return score, tuple(evidence)
 
 
+def _declared_purpose_match(capability: Capability, task_tokens: set[str], implicit_id: bool) -> tuple[set[str], bool] | None:
+    """Use the best declared purpose segment for both admission and scoring."""
+
+    if (capability.source_metadata.get("admission_kind") not in _REVIEW_CHOICE_ADMISSION_KINDS
+            or (not implicit_id and capability.id.lower() in task_tokens)):
+        return None
+    descriptions = capability.source_metadata.get("purpose_descriptions", [capability.description])
+    if not isinstance(descriptions, (list, tuple)) or not all(isinstance(value, str) for value in descriptions):
+        return set(), False
+    matches = set()
+    compact = False
+    for value in descriptions:
+        primary = re.split(r"[。！？]|[.!?](?:\s|$)", value, maxsplit=1)[0]
+        candidate = _purpose_segment_matches(primary, task_tokens, leading_purpose=True)
+        if len(candidate) > len(matches):
+            matches = candidate
+        compact = compact or _has_compact_purpose_overlap(primary, task_tokens)
+    roles = capability.source_metadata.get("purpose_role_context", [])
+    if isinstance(roles, (list, tuple)) and all(isinstance(value, str) for value in roles):
+        for role in roles:
+            matches.update(_purpose_segment_matches(" ".join(_profession_context_tokens(role)), task_tokens))
+    for trigger in capability.tags:
+        tokens = _context_anchor_tokens(trigger)
+        if tokens and tokens <= task_tokens:
+            matches.update(_purpose_segment_matches(trigger, task_tokens, explicit=True))
+    return matches, compact
+
+
+def _purpose_segment_matches(value: str, task_tokens: set[str], *, explicit: bool = False,
+                             leading_purpose: bool = False) -> set[str]:
+    if leading_purpose and not {"可追", "追溯"} <= task_tokens:
+        value = re.sub(r"^\s*可追溯的?", "", value, count=1)
+    weak_tokens = _context_weak_tokens(task_tokens)
+    value_tokens = _tokenize(value)
+    matches = {
+        token for token in value_tokens & task_tokens
+        if token not in (weak_tokens | _ENGLISH_FUNCTION_TOKENS)
+        and not _is_single_cjk_token(token)
+        and not (_CJK_SEQUENCE.fullmatch(token) and
+                 (token[0] in "的和与及为把给用从对按先再" or token[-1] in "的和与及为把给用从对按先再"))
+    }
+    if explicit:
+        return matches
+    if any(not _CJK_SEQUENCE.fullmatch(token) for token in matches):
+        if _has_english_context_support(value_tokens, task_tokens, value):
+            return matches
+        matches = {token for token in matches if _CJK_SEQUENCE.fullmatch(token)}
+    # A lone overlapping CJK pair may straddle two unrelated words.
+    pattern = "|".join(re.escape(token) for token in sorted(matches, key=lambda token: (-len(token), token)))
+    distinct = {match.group(0) for match in re.finditer(pattern, value)} if pattern else set()
+    return matches if (len(distinct) >= 2 or any(len(token) >= 4 for token in distinct)
+                       or (leading_purpose and any(value.lstrip().startswith(token) for token in distinct))) else set()
+
+
 def _is_single_cjk_token(token: str) -> bool:
     return len(token) == 1 and bool(_CJK_SEQUENCE.fullmatch(token))
+
+
+def _profession_context_tokens(value: str) -> set[str]:
+    """Remove generic job-title words before CJK tokenization splits them."""
+
+    normalized = unicodedata.normalize("NFKC", value).lower()
+    for term in sorted(_GENERIC_PROFESSION_TOKENS, key=len, reverse=True):
+        if term.isascii():
+            normalized = re.sub(
+                rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", " ", normalized
+            )
+        else:
+            normalized = normalized.replace(term, " ")
+    return _tokenize(normalized)
+
+
+def _has_compact_purpose_overlap(description: str, task_tokens: set[str]) -> bool:
+    """Allow a short explicit purpose phrase to establish context conservatively."""
+
+    phrase = re.split(r"[.!?。；;：:，,\n]", description, maxsplit=1)[0].strip()
+    if not phrase:
+        return False
+    phrase_tokens = {
+        token for token in _singularize_english_tokens(_tokenize(phrase))
+        if not _CJK_SEQUENCE.fullmatch(token)
+    }
+    task_content_tokens = {
+        token for token in _singularize_english_tokens(task_tokens)
+        if not _CJK_SEQUENCE.fullmatch(token)
+    }
+    phrase_tokens.difference_update(_LOW_SIGNAL_TOKENS | _ENGLISH_FUNCTION_TOKENS | _GENERIC_TASK_TOKENS)
+    task_content_tokens.difference_update(_LOW_SIGNAL_TOKENS | _ENGLISH_FUNCTION_TOKENS | _GENERIC_TASK_TOKENS)
+    phrase_cjk_pairs = _nonoverlapping_cjk_pairs(phrase)
+    matched_cjk_pairs = phrase_cjk_pairs & task_tokens
+    overlap = len(phrase_tokens & task_content_tokens) + len(matched_cjk_pairs)
+    phrase_token_count = len(phrase_tokens) + len(phrase_cjk_pairs)
+    # Three terms avoid one/two-word collisions; 60% keeps this fallback
+    # limited to a task that substantially describes the compact purpose phrase.
+    return overlap >= 3 and overlap / phrase_token_count >= 0.6
+
+
+def _singularize_english_tokens(tokens: set[str]) -> set[str]:
+    return {
+        token[:-1]
+        if token.isascii() and token.endswith("s") and len(token) > 4
+        and not token.endswith(("ss", "is", "us"))
+        else token
+        for token in tokens
+    }
+
+
+def _nonoverlapping_cjk_pairs(text: str) -> set[str]:
+    """Return distinct non-overlapping CJK pairs, counting each term once."""
+
+    return {
+        match.group(0)[index : index + 2]
+        for match in _CJK_SEQUENCE.finditer(text)
+        for index in range(0, len(match.group(0)) - 1, 2)
+    }
 
 
 def _context_anchor_tokens(anchor: str) -> set[str]:
@@ -614,6 +964,22 @@ def _context_anchor_tokens(anchor: str) -> set[str]:
 def _tokenize(text: str) -> set[str]:
     normalized = unicodedata.normalize("NFKC", text).lower()
     tokens: set[str] = set()
+    feedback_actions = r"分析|归类|分类|归纳|汇总|总结|提炼|洞察|优先级|研究"
+    # shortcut: broader intent and references can be missed, upgrade with validated intent matching.
+    correction = re.search(r"(?:但是|但|不过)(?:本次|这次|现在)?(?:只|仅)(?:需要|需|要|做)?(?=翻译|译成)", normalized)
+    intent = normalized[correction.start():] if correction else normalized
+    clauses = [re.sub(rf"(?:不要|不需要|不用|无需|不必|禁止|别|不)(?:再|去)?(?:做|进行)?\s*"
+                      rf"(?:(?:{feedback_actions})[、和与及或\s]*|"
+                      rf"对?(?:用户|客户)(?:的)?(?:反馈|意见)(?:做|进行)?(?:{feedback_actions}))+", "", clause)
+               for clause in re.split(r"[，,。.!！?？;；\n]", intent)]
+    for clause in clauses:
+        if (re.search(r"(?:用户|客户)(?:的)?(?:反馈|意见)|"
+                      r"\b(?:users?|customers?)[\s-]+(?:feedback|comments?)\b|"
+                      r"\b(?:feedback|comments?)\s+from\s+(?:users?|customers?)\b", clause)
+                and re.search(rf"{feedback_actions}|\b(?:analy[sz]\w*|synthesi[sz]\w*|"
+                              r"categori[sz]\w*|summari[sz]\w*|prioriti[sz]\w*|group\w*|cluster\w*)\b", clause)):
+            tokens.add(_FEEDBACK_ANALYSIS_MARKER)
+            break
     for match in _ASCII_TOKEN.finditer(normalized):
         token = match.group(0)
         tokens.add(token)
@@ -624,6 +990,154 @@ def _tokenize(text: str) -> set[str]:
         tokens.update(sequence[index : index + 2] for index in range(len(sequence) - 1))
         if len(sequence) <= 16:
             tokens.add(sequence)
+    if (
+        re.search(r"ai\s+writing\s+patterns", normalized)
+        or re.search(r"ai\s*写作痕迹", normalized)
+        or re.search(r"ai\s*腔", normalized)
+    ):
+        tokens.add(_AI_WRITING_PATTERN_MARKER)
+    return tokens
+
+
+def _strip_task_recipients(text: str, actions: str) -> str:
+    def keep_operation(match: re.Match[str]) -> str:
+        words = _ASCII_TOKEN.findall(match.group('object'))
+        generic_outputs = {"guide", "guides", "manual", "manuals", "workflow", "workflows", "plan", "plans",
+                           "report", "reports", "instructions", "training", "documentation", "handbook", "template", "templates"}
+        if (not words or words[-1] in generic_outputs
+                or re.search(r"\b(?:a|an|the|my|your|our|this|that)\s+$", text[:match.start('core')])
+                or len(set(words) - _ENGLISH_FUNCTION_TOKENS - _CONTEXT_WEAK_TOKENS) < 2):
+            return match.group(0)
+        return match.group('core')
+
+    # shortcut: English team recipients only; extend when other recipient forms have public regression cases.
+    return re.sub(rf"(?P<core>\b(?:{actions})\b\s+(?P<object>(?:(?!\bfor\b)[^,;.!?\n])+?))\s+for\s+"
+                  r"(?:(?!\b(?:and|but|however|then|instead)\b)[^,;.!?\n])*?"
+                  r"\b(?:teams?|departments?|colleagues|coworkers|staff|employees)\b", keep_operation, text)
+
+
+def _hide_task_material(text: str, capabilities: tuple[Capability, ...]) -> tuple[str, dict[str, set[tuple[str, str]]]]:
+    # shortcut: explicit text-transform heads only; extend with public cases for other quoted-input operations.
+    references = {}
+    prefix = '\0ach-reference:'
+    # Private markers must not collide with task text or capability identities.
+    while prefix in text or any(prefix in unicodedata.normalize('NFKC', value).lower()
+                                for item in capabilities for value in (item.id, item.name)):
+        prefix = '\0' + prefix
+    quoted = re.compile(r'"(?:\\.|[^"\\])*"|(?<!\w)\'(?:\\.|[^\'\\])*\'(?!\w)|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|```[\s\S]*?```')
+    outer = quoted.sub(lambda match: ' ' * len(match.group(0)), text)
+    # shortcut: explicit labels outside quotes delimit the request, extend with concrete host cases.
+    label = _SOURCE_LABEL.search(outer)
+    if label:
+        text = text[:label.start()]
+    heads = re.compile(r"(?:^|[,;.!?\n。；！？]|\band\s+)\s*"
+                       r"(?:(?:please|just|first|then|next|do not|don't|never)\s+|help\s+me\s+|(?:请|先|再|然后)\s*)*"
+                       r"(?P<action>(?:translate|rewrite|polish|format|proofread|summarize|analyze|review|check|"
+                       r"book|buy|reserve|create|make|generate|build|prepare|handle|manage|write)\b|"
+                       r"翻译|改写|润色|格式化|总结|分析|审查|整理|预订|购买)")
+
+    def replace_material(match: re.Match[str]) -> str:
+        delimiter_size = 3 if match.group(0).startswith('```') else 1
+        identifier = match.group(0)[delimiter_size:-delimiter_size].strip()
+        if re.search(r"\b(?:use|using|via|with)\s+$", text[:match.start()]):
+            matches = {(item.type, unicodedata.normalize("NFKC", item.id).lower()) for item in capabilities if identifier in {
+                unicodedata.normalize("NFKC", item.id).lower(),
+                unicodedata.normalize("NFKC", item.name).lower(),
+            }}
+            literal_ids = {(kind, item_id) for kind, item_id in matches if item_id == identifier}
+            if literal_ids or len(matches) == 1:
+                marker = f'{prefix}{len(references)}\0'
+                references[marker] = literal_ids or matches
+                return marker
+            if matches:
+                return identifier
+        operations = list(heads.finditer(outer, 0, match.start()))
+        if re.match(r"\s*(?:[一二三四五六七八九十\d]+个字)?(?:原样|照抄).{0,12}文件名", text[match.end():]):
+            return ' '
+        if operations and operations[-1].group('action') in {
+            'translate', 'rewrite', 'polish', 'format', 'proofread', '翻译', '改写', '润色', '格式化',
+        }:
+            return ' '
+        return match.group(0)
+
+    return quoted.sub(replace_material, text), references
+
+
+def _resolve_task_references(text: str) -> str:
+    # shortcut: one explicit prior object only; extend beyond leading pronouns with public ambiguity cases.
+    english_actions = (r"translate|summarize|analyse|analyze|synthesize|categorize|prioritize|review|check|extract|organize|collect|"
+                       r"format|rewrite|polish|create|make|generate|build|prepare|handle|manage|book|buy|reserve")
+    english_head = rf"(?:(?:please|first|then|next|and|just)\s+)*(?:{english_actions})\s+"
+    parts = re.split(rf"([,;.!?\n，。；！？]|\band\s+(?={english_head}))", text)
+    previous_object = None
+    chinese_actions = r"翻译|总结|整理|分析|归纳|归类|审查|提取|检查|润色|改写|处理|预订|购买|查询"
+    chinese_prefix = r"\s*(?:(?:请|先|再|然后|首先|接着|帮我)\s*)*"
+    for index in range(0, len(parts), 2):
+        clause = parts[index]
+        if not clause.strip():
+            continue
+        operation = re.match(rf"\s*{english_head}(?P<object>.+)", clause)
+        if operation is None:
+            operation = re.match(chinese_prefix + rf"(?:把|将)\s*(?P<object>.+?)\s*(?:{chinese_actions})(?=成|为|到|一下|\s|$)", clause)
+        if operation is None:
+            operation = re.match(chinese_prefix + rf"(?:{chinese_actions})\s*(?P<object>.+)", clause)
+        if operation is None:
+            previous_object = None
+            continue
+        obj = operation.group('object')
+        if previous_object is not None:
+            obj = re.sub(r"^(?:its|their)\s+", lambda _: previous_object + ' ', obj, count=1)
+            obj = re.sub(r"^(?:it|them)\b", lambda _: previous_object, obj, count=1)
+            obj = re.sub(r"^(?:其中|它们|其(?!他|它|余|实)|它)(?:的)?", lambda _: previous_object + ' ', obj, count=1)
+            parts[index] = clause[:operation.start('object')] + obj + clause[operation.end('object'):]
+        obj = re.split(r"\b(?:into|to|as)\b", obj, maxsplit=1)[0].strip()
+        obj = re.split(r"(?:成|为|到)(?:英文|英语|中文|汉语|法语|日语|德语|西班牙语|pdf|csv|json|表格|列表|摘要)", obj, maxsplit=1)[0].strip()
+        obj = re.sub(r"^(?:a|an|the)\s+", '', obj)
+        ambiguous = re.search(r"\b(?:and|or)\b|^(?:it|its|them|their)\b|^(?:其中|其|它|他们|这些|上述)", obj)
+        previous_object = obj if obj and not ambiguous else None
+    return ''.join(parts)
+
+
+def _normalize_task_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).lower()
+    actions = (r"analy[sz]\w*|synthesi[sz]\w*|categori[sz]\w*|summari[sz]\w*|prioriti[sz]\w*|"
+               r"group\w*|cluster\w*|translat\w*|handle|manage|book|buy|reserve")
+    # shortcut: English operation negation keeps quantity/permission conditions; extend with explicit scope cases.
+    normalized = re.sub(rf"\b(?:do not|don't|never)\s+(?P<action>{actions})\b"
+                        r"(?:(?!\b(?:but|however|instead|(?:and\s+)?then|and\s+(?:please|be\s+sure\s+to))\b)[^,;.!?\n])*",
+                        lambda match: match.group(0) if match.group('action') in {"handle", "manage", "book", "buy", "reserve"} and re.search(
+                            r"\b(?:(?:more|less|fewer)\s+than|without|unless|until|before)\b",
+                            re.split(rf"\b(?:and|or)\s+(?:{actions})\b", match.group(0), maxsplit=1)[0]
+                        ) else "", normalized)
+    return _resolve_task_references(_strip_task_recipients(normalized, actions))
+
+
+def _task_parts(text: str) -> tuple[str, ...]:
+    normalized = _normalize_task_text(text)
+    # shortcut: explicit operation heads, extend with independent scope regressions.
+    parts = re.split(
+        r"[,;.!?\n。！？；，]?\s*(?=(?:另外|顺便)(?:请|帮我|再)*"
+        r"(?:把|将|查|看|发|做|整理|梳理|总结|润色|改写|翻译|给[^,。]{1,16}(?:发|写|回)))|"
+        r"(?:\band\s+|[,;.!?\n]\s*)(?=(?:(?:please|just|then)\s+|be\s+sure\s+to\s+)*"
+        r"(?:create|make|generate|prepare|build|write|handle|manage|book|buy|reserve|translate|review|check)\b)",
+        normalized,
+    )
+    return tuple(part.strip() for part in parts)
+
+
+def _task_tokens(text: str) -> set[str]:
+    """Add narrow cross-language equivalents for common task phrasing."""
+
+    normalized = _normalize_task_text(text)
+    tokens = _tokenize(normalized)
+    generic_action_heads = re.finditer(
+        r"(?:^|[,;.!?\n]|\b(?:and|then|but)\s+)\s*(?:(?:please|just)\s+|help\s+me\s+)*"
+        r"(?P<verb>create|make|generate|prepare|build)\s+(?=\w)", normalized
+    )
+    tokens.difference_update(match.group('verb') for match in generic_action_heads)
+    for phrase, equivalent in _TASK_PHRASE_ALIASES:
+        if phrase in normalized:
+            tokens.update(_tokenize(equivalent))
     return tokens
 
 

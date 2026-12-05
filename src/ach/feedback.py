@@ -10,12 +10,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .registry.models import Capability
-from .registry.store import CapabilityStore
 from .agent_identity import runtime_agent
 
 
 VALID_USAGE_MODES = {
     "recommendation",
+    "acquisition",
     "inspection",
     "pilot",
     "execution",
@@ -24,6 +24,7 @@ VALID_USAGE_MODES = {
 ACTUAL_USE_MODES = {"pilot", "execution"}
 USAGE_MODE_GUIDANCE = {
     "recommendation": "Capability recommended, not actually used.",
+    "acquisition": "Package acquired only; no task use or execution.",
     "inspection": "Body read, reviewed or statically checked only; not execution.",
     "pilot": "Actually applied in a task designed specifically to test this capability.",
     "execution": "Actually applied to a natural user task and influenced its output.",
@@ -47,13 +48,14 @@ MIN_VERIFIED_ARTIFACTS_FOR_REVIEW = 1
 _EVENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
-def capability_read_metadata(capability: Capability, agent: str | None = None) -> dict[str, Any]:
+def capability_read_metadata(capability: Capability, agent: str | None = None, *,
+                             read_binding: dict[str, Any] | None = None) -> dict[str, Any]:
     """Infrastructure guidance only; never edit the capability body or record use."""
     identity = _optional_identifier(agent, "agent")
     return {
         "agent": {"identity": identity, "runtime": runtime_agent(identity)} if identity else None,
         "usage_feedback": {
-            "contract_version": "1",
+            "contract_version": "2" if read_binding is not None else "1",
             "tool": "report_usage",
             "capability_id": capability.id,
             "capability_type": capability.type,
@@ -65,6 +67,8 @@ def capability_read_metadata(capability: Capability, agent: str | None = None) -
                 "authentication or proof of profile registration."
             ),
             "reading_alone_is_not_usage": True,
+            "verification_source": "caller_supplied",
+            "server_verifies_artifact": False,
             "execution_requires_actual_use": True,
             "server_records_on_read": False,
             "report_after_actual_use_before_final_response": True,
@@ -78,6 +82,7 @@ def capability_read_metadata(capability: Capability, agent: str | None = None) -
             ),
             "report_arguments": {
                 "capability_id": capability.id, "capability_type": capability.type, "agent": identity,
+                **({"read_binding": dict(read_binding)} if read_binding is not None else {}),
             },
             "required_result_fields": {"usage_mode": sorted(VALID_USAGE_MODES), "outcome": sorted(VALID_OUTCOMES)},
             "optional_result_fields": {
@@ -88,7 +93,7 @@ def capability_read_metadata(capability: Capability, agent: str | None = None) -
                 "evidence_ref": "Optional relative artifact reference; no content, URLs, credentials or private identifiers.",
             },
             "usage_modes": dict(USAGE_MODE_GUIDANCE),
-            "version_guidance": "Report snapshots current registry version; re-read if the capability changed before reporting.",
+            "version_guidance": "Return the read binding unchanged; a changed or withdrawn package rejects new reports. Reports snapshot the verified version and source.",
             "privacy": {
                 "stored_raw_task": False, "stored_raw_output": False, "stored_free_text_notes": False,
                 "guidance": "Never send task text, output, notes, secrets or credentials in any report field.",
@@ -231,9 +236,19 @@ class UsageStore:
                         event.reported_at,
                     ),
                 )
+                if cursor.rowcount == 0:
+                    saved = self.connection.execute(
+                        "SELECT * FROM usage_events WHERE event_id = ?", (event.event_id,)
+                    ).fetchone()
+                    if any(saved[key] != value for key, value in event.to_dict().items() if key != "reported_at"):
+                        raise UsageStoreError("event_id already belongs to a different usage report")
             return cursor.rowcount == 1
         except sqlite3.Error as exc:
             raise UsageStoreError(f"cannot append usage event: {exc}") from exc
+
+    def get(self, event_id: str) -> UsageEvent | None:
+        row = self.connection.execute("SELECT * FROM usage_events WHERE event_id = ?", (event_id,)).fetchone()
+        return UsageEvent(**dict(row)) if row is not None else None
 
     def metrics(
         self,
@@ -308,6 +323,8 @@ def build_usage_event(
         or normalized_evidence.lower().startswith(("http:", "https:"))
     ):
         raise ValueError("usage evidence_ref must be a path or opaque reference, without prose, URLs, query or fragment")
+    if usage_mode in ACTUAL_USE_MODES and artifact_verification == "yes" and not normalized_evidence:
+        raise ValueError("verified actual use requires an evidence_ref")
     timestamp = reported_at or _utc_now()
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
@@ -374,13 +391,44 @@ def record_usage_report(
     blocker: str = "none",
     evidence_ref: str | None = None,
     event_id: str | None = None,
+    read_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Record feedback against a snapshot from the current capability index."""
+    """Record caller-reported feedback against freshly validated capability bytes."""
+    from .capability_resources import capability_binding, read_capability
+    from .maintainer_library import MaintainerLibrary
+    from .review_choice_library import ReviewChoiceLibrary
 
-    with CapabilityStore(root / "registry" / "capabilities.db") as store:
-        capability = store.get(capability_id, capability_type)
-    if capability is None:
-        raise ValueError(f"capability not found: {capability_type}:{capability_id}")
+    saved = None
+    if isinstance(event_id, str) and usage_database_path(root).exists():
+        with UsageStore(usage_database_path(root)) as store:
+            saved = store.get(event_id)
+    if saved is not None:
+        capability = Capability(id=saved.capability_id, type=saved.capability_type, name=saved.capability_id,
+            version=saved.capability_version, source_id=saved.source_id, trust_level=saved.trust_level,
+            catalog_status=saved.catalog_status, readiness=saved.readiness, execution_mode=saved.execution_mode)
+        if (capability_id, capability_type) != (saved.capability_id, saved.capability_type):
+            raise ValueError("event_id already belongs to a different capability")
+        # A retry confirms the original receipt without requiring a still-active package.
+        expected = {"id": saved.capability_id, "type": saved.capability_type, "version": saved.capability_version}
+        accepted = (expected, {**expected, "manifest_digest": saved.source_id},
+                    {"id": saved.capability_id, "type": saved.capability_type,
+                     "release_id": saved.capability_version, "manifest_digest": saved.source_id})
+        if read_binding is not None and read_binding not in accepted:
+            raise ValueError("event_id read binding conflicts with the original report")
+    else:
+        value = read_capability(root, capability_id, capability_type, agent,
+                                require_guidance=usage_mode != "acquisition",
+                                read_binding=read_binding)
+        if "manifest_digest" in value and read_binding is None:
+            raise ValueError("managed feedback requires the read binding")
+        if read_binding is not None and read_binding != capability_binding(value):
+            raise ValueError("read binding changed or incomplete; read the capability again")
+        if "catalog_source_metadata" in value:
+            capability = ReviewChoiceLibrary._capability(value)
+        elif "manifest_digest" in value:
+            capability = MaintainerLibrary._capability(value)
+        else:
+            capability = Capability(**{key: value[key] for key in Capability.__dataclass_fields__ if key in value})
 
     event = build_usage_event(
         capability,
@@ -404,6 +452,7 @@ def record_usage_report(
             "id": capability.id,
             "type": capability.type,
             "version": capability.version,
+            "source_id": capability.source_id,
             "catalog_status": capability.catalog_status,
         },
         "privacy": {
@@ -455,7 +504,7 @@ def _metrics_from_rows(
     blockers = Counter(row["blocker"] for row in rows if row["blocker"] != "none")
     agents = Counter(row["agent"] for row in rows if row["agent"])
     by_capability: dict[str, dict[str, Any]] = {}
-    version_groups: dict[tuple[str, str, str], list[sqlite3.Row]] = {}
+    version_groups: dict[tuple[str, str, str, str], list[sqlite3.Row]] = {}
     for row in rows:
         key = f'{row["capability_type"]}:{row["capability_id"]}'
         item = by_capability.setdefault(key, {
@@ -464,7 +513,7 @@ def _metrics_from_rows(
         })
         item["events"] += 1
         item["usage_modes"][row["usage_mode"]] += 1
-        version_groups.setdefault((row["capability_type"], row["capability_id"], row["capability_version"]), []).append(row)
+        version_groups.setdefault((row["capability_type"], row["capability_id"], row["capability_version"], row["source_id"]), []).append(row)
         if row["outcome"] == "success":
             item["successes"] += 1
         if row["outcome"] == "success" and row["artifact_verification"] == "yes":
@@ -472,10 +521,10 @@ def _metrics_from_rows(
 
     evidence_references = sum(1 for row in rows if row["evidence_ref"])
     version_hints = []
-    for (kind, identifier, version), group in sorted(version_groups.items()):
+    for (kind, identifier, version, source_id), group in sorted(version_groups.items()):
         evidence = _actual_use_evidence(group)
         version_hints.append({
-            "capability_type": kind, "capability_id": identifier, "capability_version": version,
+            "capability_type": kind, "capability_id": identifier, "capability_version": version, "source_id": source_id,
             "actual_use": evidence, **_promotion_hint(evidence),
         })
     candidates = [item for item in version_hints if item["candidate_for_manual_review"]]

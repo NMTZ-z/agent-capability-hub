@@ -141,6 +141,19 @@ class CliBehaviorTests(unittest.TestCase):
 
             self.assertIn("pdf-analysis", output.getvalue())
 
+    def test_index_explains_that_managed_entries_are_searched_live(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / '.review-choice-library' / 'entries').mkdir(parents=True)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(['--root', str(root), 'index']), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result['indexed'], 0)
+            self.assertIn('实时', result['managed_entries_note'])
+            self.assertIn('MCP search_capabilities', result['managed_entries_note'])
+            self.assertIn('CLI search', result['managed_entries_note'])
+
     def test_resolve_include_pilot_is_explicit_and_does_not_change_catalog(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

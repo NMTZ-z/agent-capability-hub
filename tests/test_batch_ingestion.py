@@ -455,7 +455,7 @@ class BatchIngestionTests(unittest.TestCase):
             self.assertEqual(code, 0)
             report = json.loads((base / "report.json").read_text())
             self.assertEqual(report["summary"]["available"], 0)
-            self.assertIn("unbound_agent_body_declaration", report["assets"][0]["reasons"])
+            self.assertIn("unreadable_source", report["assets"][0]["reasons"]) # explicit missing entry now fails before staging
             self.assertNotIn("team_or_orchestration_metadata", report["assets"][0]["reasons"])
 
     def test_report_cannot_overwrite_managed_library_or_catalog(self):

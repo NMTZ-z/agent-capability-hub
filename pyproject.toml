@@ -8,12 +8,12 @@ dynamic = ["version"]
 description = "A local capability registry, deterministic resolver, CLI, and optional MCP adapter."
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE", "LICENSE-STATUS.md"]
+license-files = ["LICENSE", "LICENSE-STATUS.md", "THIRD-PARTY-NOTICES.md"]
 requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.0"]
+mcp = ["mcp==1.29.0"]
 dev = ["pytest>=8"]
 
 [project.scripts]
@@ -23,7 +23,7 @@ ach = "ach.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ach = ["resources/*.md", "resources/*.json"]
+ach = ["resources/*.md", "resources/*.json", "resources/demo/*/*/*.toml", "resources/demo/*/*/*.md"]
 
 [tool.setuptools.dynamic]
 version = {attr = "ach.__version__"}

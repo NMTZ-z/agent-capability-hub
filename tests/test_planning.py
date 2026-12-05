@@ -144,15 +144,15 @@ class PlanningResponseTests(unittest.TestCase):
             response = resolve_task_response(
                 root,
                 "生成 HTML landing page",
-                agent=" SiSi ",
+                agent=" Hermes:Demo-Profile ",
                 hermes_skills_root=hermes_skills_root,
             )
 
             self.assertTrue(response["agent_status"]["supported"])
-            self.assertEqual(response["agent"], "sisi")
-            self.assertEqual(response["agent_status"]["agent"], "sisi")
+            self.assertEqual(response["agent"], "hermes:demo-profile")
+            self.assertEqual(response["agent_status"]["agent"], "hermes:demo-profile")
             self.assertEqual(response["agent_status"]["adapter"], "hermes")
-            self.assertEqual(response["agent_status"]["status"]["profile"], "sisi")
+            self.assertEqual(response["agent_status"]["status"]["profile"], "hermes:demo-profile")
             self.assertFalse(hermes_skills_root.exists())
 
     def test_hermes_status_uses_configured_root_without_writing(self) -> None:

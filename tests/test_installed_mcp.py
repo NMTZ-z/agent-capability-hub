@@ -1,6 +1,7 @@
 """Real stdio admission across processes using only self-authored test assets."""
 import asyncio
 import importlib.util
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,42 @@ from tests.test_reviewed_library import clean_review
 
 @unittest.skipUnless(importlib.util.find_spec("mcp"), "optional MCP SDK not installed")
 class InstalledMcpTests(unittest.TestCase):
+    def test_first_run_guide_and_source_inventory_are_discoverable_over_stdio(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        async def probe(root):
+            environment = {k: v for k, v in os.environ.items() if k not in {"PYTHONHOME", "PYTHONPATH"}}
+            parameters = StdioServerParameters(command=sys.executable,
+                args=["-I", "-m", "ach", "--root", str(root), "serve", "--transport", "stdio"], env=environment)
+            async with stdio_client(parameters) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+                    self.assertIn('list_source_packages', {tool.name for tool in tools.tools})
+                    wire = (await session.call_tool('get_package_import_contract', {})).model_dump(by_alias=True)
+                    self.assertFalse(wire.get('isError'))
+                    contract = wire['structuredContent']
+                    review_shape = contract["response_contract"]
+                    self.assertEqual(review_shape["facet_fields"], ["reason", "evidence"])
+                    self.assertEqual(set(review_shape["facet_shape"]), {"reason", "evidence"})
+                    self.assertEqual(review_shape["facet_shape"]["evidence"], [review_shape["evidence"]])
+                    self.assertEqual(review_shape["list_item_fields"]["quality_notes"],
+                                     ["issue", "guidance", "evidence"])
+                    self.assertEqual(review_shape["list_item_fields"]["usage_limits"],
+                                     ["scope", "constraint", "reason", "evidence"])
+                    self.assertEqual(review_shape["list_item_fields"]["limitations"], "string")
+                    wire_text = wire["content"][0]["text"]
+                    self.assertLess(wire_text.index('"facet_shape"'), wire_text.index('"onboarding_guide"'))
+                    self.assertLess(wire_text.index('"list_item_fields"'), wire_text.index('"onboarding_guide"'))
+                    self.assertTrue(contract['instance']['import_state_absent'])
+                    self.assertEqual(contract['instance']['data_root'], str(root))
+                    self.assertIn('全部 Skill', contract['onboarding_guide'])
+                    self.assertIn('只有完成审核并准入的独立包才能作为指导读取', contract['onboarding_guide'])
+                    self.assertFalse((root / '.package-inbox').exists())
+        with tempfile.TemporaryDirectory() as temporary:
+            asyncio.run(probe(Path(temporary) / 'fresh'))
+
     def test_batch_review_persists_across_real_stdio_sessions(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -25,8 +62,9 @@ class InstalledMcpTests(unittest.TestCase):
 
             async def call(session, tool, arguments):
                 result = await session.call_tool(tool, arguments)
-                self.assertFalse(result.isError, str(result))
-                structured = getattr(result, "structuredContent", None)
+                wire = result.model_dump(by_alias=True)
+                self.assertFalse(wire.get("isError"), str(result))
+                structured = wire.get("structuredContent")
                 if structured is not None:
                     return structured["result"] if set(structured) == {"result"} else structured
                 for block in result.content:
@@ -37,6 +75,7 @@ class InstalledMcpTests(unittest.TestCase):
             async with stdio_client(parameters) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
+                    contract = await call(session, "get_package_import_contract", {})
                     profile = await call(session, "get_recommended_profile", {})
                     self.assertTrue(profile["packages"])
                     prepared = await call(session, "prepare_workbuddy_library", {"source_directory": str(archive)})
@@ -44,7 +83,38 @@ class InstalledMcpTests(unittest.TestCase):
                     rows = []
                     for item in prepared["items"]:
                         packet = await call(session, "get_package_review_request", {"import_id": item["import_id"]})
-                        rows.append({"import_id": item["import_id"], "record": clean_review(packet)})
+                        self.assertEqual(packet["response_contract"], contract["response_contract"])
+                        self.assertLess(list(packet).index("response_contract"), list(packet).index("files"))
+                        record = clean_review(packet)
+                        facet = record["facets"]["purpose_and_completeness"]
+                        evidence = facet["evidence"]
+                        record["quality_notes"] = [{
+                            "issue": "The guide does not specify what to do with missing amounts.",
+                            "guidance": "Keep missing amounts unspecified.",
+                            "evidence": evidence,
+                        }]
+                        record["usage_limits"] = [{
+                            "scope": "Input",
+                            "constraint": "Use only supplied notes.",
+                            "reason": "The guide limits the task to supplied notes.",
+                            "evidence": evidence,
+                        }]
+                        rows.append({"import_id": item["import_id"], "record": record})
+                    facet = rows[0]["record"]["facets"]["purpose_and_completeness"]
+                    facet["reasoning"] = facet.pop("reason")
+                    rejected = await call(session, "submit_package_review", rows[0])
+                    self.assertEqual(rejected["status"], "needs_review")
+                    self.assertFalse(rejected["formal_library_entry"])
+                    self.assertIn("facets.purpose_and_completeness.reason", " ".join(rejected["issues"]))
+                    facet["reason"] = facet.pop("reasoning")
+                    citations = facet["evidence"]
+                    facet["evidence"] = citations[0]
+                    rejected = await call(session, "submit_package_review", rows[0])
+                    self.assertEqual(rejected["status"], "needs_review")
+                    self.assertFalse(rejected["formal_library_entry"])
+                    self.assertIn("facets.purpose_and_completeness.evidence must be a nonempty list",
+                                  " ".join(rejected["issues"]))
+                    facet["evidence"] = citations
                     admitted = await call(session, "submit_package_reviews", {"records": rows})
                     self.assertEqual([r["status"] for r in admitted], ["admitted", "admitted"])
             # Exiting the first client stops its server; this is a distinct process.
@@ -73,7 +143,13 @@ class InstalledMcpTests(unittest.TestCase):
         import socket
         import subprocess
         import time
-        import httpx
+        # SDK 2 uses httpx2 and two transport streams; SDK 1 uses httpx
+        # and exposes an additional session accessor. Reuse installed deps.
+        sdk_major = int(importlib.metadata.version("mcp").split(".")[0])
+        if sdk_major >= 2:
+            import httpx2 as httpx
+        else:
+            import httpx
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
 
@@ -104,13 +180,15 @@ class InstalledMcpTests(unittest.TestCase):
                         # This is explicitly localhost; external proxies are irrelevant
                         # and can require unrelated optional SOCKS dependencies.
                         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
-                            async with streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=client) as (read, write, _):
+                            async with streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=client) as streams:
+                                read, write = streams[:2]
                                 async with ClientSession(read, write) as session:
                                     await session.initialize()
                                     response = await session.call_tool("get_capability_read_contract", {})
-                                    self.assertFalse(response.isError)
-                                    contract = response.structuredContent
-                                    self.assertEqual(contract["contract_version"], "1.2.0")
+                                    wire = response.model_dump(by_alias=True)
+                                    self.assertFalse(wire.get("isError"))
+                                    contract = wire["structuredContent"]
+                                    self.assertEqual(contract["contract_version"], "2.0.0")
                     asyncio.run(probe())
                 finally:
                     process.terminate()

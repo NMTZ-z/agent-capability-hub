@@ -43,7 +43,7 @@ class UsageFeedbackTests(unittest.TestCase):
                 for mode in ("inspection", "recommendation", "installation"):
                     for index in range(3):
                         store.append(build_usage_event(
-                            make_capability(), agent="sisi", usage_mode=mode,
+                            make_capability(), agent="sample-agent-b", usage_mode=mode,
                             outcome="success", artifact_verification="yes",
                             evidence_ref="evidence/checked.md", event_id=f"{mode}-{index}"))
                 metrics = store.metrics()
@@ -51,13 +51,13 @@ class UsageFeedbackTests(unittest.TestCase):
                 self.assertEqual(metrics["actual_use"]["events"], 0)
                 self.assertEqual(metrics["usage_modes"], {
                     "inspection": 3, "recommendation": 3, "installation": 3,
-                    "pilot": 0, "execution": 0})
+                    "pilot": 0, "execution": 0, "acquisition": 0})
                 # Reading evidence cannot fill the artifact/reference gap for real use.
                 for index in range(3):
-                    store.append(build_usage_event(make_capability(), agent="sisi",
+                    store.append(build_usage_event(make_capability(), agent="sample-agent-b",
                         usage_mode="execution", outcome="success", event_id=f"use-{index}"))
                 self.assertFalse(store.metrics()["promotion_hint"]["candidate_for_manual_review"])
-                store.append(build_usage_event(make_capability(), agent="sisi",
+                store.append(build_usage_event(make_capability(), agent="sample-agent-b",
                     usage_mode="pilot", outcome="success", artifact_verification="yes",
                     evidence_ref="evidence/result.md", event_id="verified"))
                 metrics = store.metrics()
@@ -75,6 +75,13 @@ class UsageFeedbackTests(unittest.TestCase):
                         outcome="success", artifact_verification="yes",
                         evidence_ref="evidence/result.md", event_id=f"event-{index}"))
                 self.assertFalse(store.metrics()["promotion_hint"]["candidate_for_manual_review"])
+
+    def test_acquisition_event_does_not_claim_task_success(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, UsageStore(Path(temp) / "usage.db") as store:
+            store.append(build_usage_event(make_capability(), agent="sample-agent-a", usage_mode="acquisition",
+                                           outcome="success", event_id="downloaded"))
+            self.assertEqual(store.metrics()["usage_modes"]["acquisition"], 1)
+            self.assertEqual(store.metrics()["actual_use"]["successful_events"], 0)
 
     def test_raw_feedback_fields_are_not_accepted(self) -> None:
         for field in ("task_text", "raw_task", "output", "raw_output", "notes", "feedback"):
@@ -114,6 +121,35 @@ class UsageFeedbackTests(unittest.TestCase):
                     )
                 with self.assertRaises(sqlite3.IntegrityError):
                     store.connection.execute("DELETE FROM usage_events WHERE event_id = 'event-1'")
+
+    def test_event_id_retry_rejects_changed_payload_and_ignores_new_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, UsageStore(Path(temp) / "usage.db") as store:
+            event = build_usage_event(make_capability(), agent="sample-agent-a", usage_mode="pilot",
+                                      outcome="success", event_id="stable")
+            store.append(event)
+            self.assertFalse(store.append(replace(event, reported_at="2099-01-01T00:00:00Z")))
+            for change in ({"outcome": "failure"}, {"agent": "sample-agent-b"},
+                           {"source_id": "other-source"}, {"capability_version": "2.0"}):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "event_id"):
+                    store.append(replace(event, **change))
+            self.assertEqual(store.metrics()["events"], 1)
+
+    def test_same_declared_version_from_different_sources_cannot_pool_review_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, UsageStore(Path(temp) / "usage.db") as store:
+            for n, source in enumerate(("source-a", "source-a", "source-b")):
+                store.append(build_usage_event(replace(make_capability(), source_id=source),
+                    agent="sample-agent-a", usage_mode="pilot", outcome="success", artifact_verification="yes",
+                    evidence_ref="output/result.md", event_id=f"source-{n}"))
+            metrics = store.metrics()
+            self.assertFalse(metrics["promotion_hint"]["candidate_for_manual_review"])
+            groups = metrics["promotion_hint"]["by_capability_version"]
+            self.assertEqual({g["source_id"]: g["actual_use"]["events"] for g in groups},
+                             {"source-a": 2, "source-b": 1})
+
+    def test_verified_actual_use_requires_an_artifact_reference(self) -> None:
+        with self.assertRaisesRegex(ValueError, "evidence_ref"):
+            build_usage_event(make_capability(), agent="sample-agent-a", usage_mode="execution",
+                              outcome="success", artifact_verification="yes")
 
     def test_metrics_are_advisory_and_do_not_include_raw_content(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -208,6 +244,18 @@ class UsageFeedbackTests(unittest.TestCase):
             empty = read_usage_metrics(empty_root)
             self.assertEqual(empty["events"], 0)
             self.assertFalse((empty_root / "registry" / "usage.db").exists())
+
+    def test_update_preserves_old_feedback_version_and_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for n in (1, 2):
+                with CapabilityStore(root / "registry/capabilities.db") as store:
+                    store.rebuild([replace(make_capability(), version=f"{n}.0.0", source_id=f"source-{n}")])
+                record_usage_report(root, capability_id="catalog-skill", capability_type="skill",
+                    agent="sample-agent-a" if n == 1 else "sample-agent-b", usage_mode="pilot", outcome="success", event_id=f"v{n}")
+            groups = read_usage_metrics(root)["promotion_hint"]["by_capability_version"]
+            self.assertEqual({(g["capability_version"], g["source_id"]) for g in groups},
+                             {("1.0.0", "source-1"), ("2.0.0", "source-2")})
 
     def test_evidence_reference_cannot_escape_relative_scope(self) -> None:
         with self.assertRaises(ValueError):
