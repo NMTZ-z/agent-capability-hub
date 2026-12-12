@@ -177,4 +177,9 @@ def resolve_task_response(
             "or explain the specific missing input or capability; do not repeat first-run acquisition prompts."
         ),
     }
+    if plan.needs_clarification:
+        response["continuation"]["instruction"] = (
+            "请先向用户确认 missing 中未找到或有歧义的名称、用途，不要替换指定能力或自动读取备选项。"
+            + (response["continuation"]["instruction"] if response["selected"] else "")
+        )
     return response

@@ -113,28 +113,52 @@ _GENERIC_PROFESSION_TOKENS = {
     "extractor", "writer", "designer", "developer", "engineer", "helper",
     "专家", "助手", "智能体", "顾问", "工程师", "设计师", "开发者",
 }
+_GENERIC_ACTIONS = {"创建", "新建", "一个", "一份", "新的", "制作", "编写"}
 
 # Everyday phrasing can describe a task without words used in the source
 # language. These patterns pair a bounded request with a declared purpose.
-_MEETING_INPUT = re.compile(r"会议(?:纪要|记录|内容|转写)|会后记录|开会.{0,12}(?:聊|记录|内容)")
+_MEETING_INPUT = re.compile(r"会议(?:纪要|记录|内容|转写|笔记)|会后记录|开会.{0,12}(?:聊|记录|内容|笔记)")
 _MEETING_ACTION = re.compile(r"整理|理一理|梳理|总结|汇总|提取|提炼|分开写")
-_PROSE_INPUT = re.compile(r"(?:这|那|以下|下面)(?:一?[段份条])?(?:内部)?(?:通知|话|文字|文本|文案|原文|草稿)|(?:把|将)通知")
-_PROSE_ACTION = re.compile(r"润色|说得(?:更|顺|自然)|(?:改|写)得(?:更|自然|顺|简洁)")
+_PROSE_INPUT = re.compile(
+    r"文稿|稿子|文章|草稿|原稿|稿件|段落|(?:这|那|以下|下面)(?:一?[段份条篇])?"
+    r"(?:内部)?(?:通知|话|文字|文本|文案|原文)|(?:把|将)通知")
+_PROSE_ACTION = re.compile(
+    r"润色|(?:说|改|写)(?:得|成)?(?:更|自然|顺|简洁|口语|像人|像.{0,6}聊天|接地气)|少点套话|口语化|像真人写")
+_MACHINE_STYLE = r"(?:ai|机器(?:人)?|人工智能|模型)\s*(?:味[儿道]?|腔|感|(?:写作|写稿|生成)?的?痕迹)"
+_HUMANIZE = re.compile(
+    rf"(?:去(?:掉|除)?|清除|消除|减少|减轻|淡化|少点|别有|不要有)[^，,。！？;]{{0,10}}{_MACHINE_STYLE}|"
+    rf"{_MACHINE_STYLE}[^，,。！？;]{{0,12}}(?:去掉|去除|消除|消掉|清理|删掉)|去\s*ai\s*化|"
+    r"(?:别|不要|不想)(?:那么|太)?像\s*(?:ai|机器人|机器|人工智能)\s*写")
 _SOURCE_LABEL = re.compile(r"(?:(?:原文|材料)(?:如下)?|记录如下)\s*[:：]")
 _OTHER_MEETING_OUTPUT = re.compile(r"(?:整理|改写|做|写|生成)(?:成|为)?(?:一份|一篇)?(?:[周月季年]报|报告|简报|通知|邮件)")
+_DEPLOY_TO = re.compile(r"部署[^,。;!?\n]{0,24}?(?:到|至)\s*([a-z][a-z0-9_-]{1,48})")
 _NEGATED_TEXT_CLAUSE = re.compile(
     r"(^|[,;.!?\n，。；！？])\s*(?:请|先|也|暂时)*(?:不(?:要|用|必|需要|再)|无需|别)\s*再?"
-    r"(?:整理|梳理|总结|汇总|提取|润色|改写)[^,;.!?\n，。；！？]*"
+    r"(?:整理|梳理|总结|汇总|提取|润色|改写|去除|去掉|消除|去\s*ai)[^,;.!?\n，。；！？]*"
 )
 _SUPPLIED_TEXT_PURPOSES = {
+    "personal perspective": re.compile(
+        r"提炼.{0,10}人物|(?:提炼|蒸馏).{0,8}(?:人物|个人).{0,6}(?:思考|思维)|"
+        r"distill (?:the )?thinking frameworks? from people", re.IGNORECASE),
+    "academic editing": re.compile(
+        r"^.{0,48}(?:(?:学术|论文).{0,16}(?:互译|翻译|润色)|academic (?:paper )?(?:translat|edit|polish))", re.IGNORECASE),
+    "merge PDF": re.compile(r"^(?=.{0,180}pdf).{0,200}(?:合并|merge|combine)", re.IGNORECASE),
+    "video summary": re.compile(
+        r"^(?=.{0,120}(?:视频|video|youtube)).{0,120}(?:总结|摘要|summari[sz])", re.IGNORECASE),
+    "book to skills": re.compile(
+        r"(?:^.{0,12}书.{0,12}(?:蒸馏|提炼|拆解).{0,16}(?:技能|skills?)|"
+        r"^distill (?:a )?books? into [^.!?]{0,60}\bskills?\b)", re.IGNORECASE),
     "meeting notes": re.compile(
-        r"(?:会议(?:纪要|记录|行动项).{0,12}(?:提取|整理|归纳)|"
+        r"(?:^会议(?:纪要|记录|行动项).{0,12}(?:提取|整理|归纳)|"
         r"(?:提取|整理|总结|归纳).{0,12}会议(?:纪要|记录|行动项)|"
-        r"\b(?:extract\w*|summari[sz]\w*)\b[^.!?]{0,100}\b(?:meeting|transcripts?)\b)",
+        r"^(?:extract\w*|summari[sz]\w*)\b[^.!?]{0,100}\b(?:meeting|transcripts?)\b|"
+        r"\bmeeting (?:notes|minutes|transcripts?)\b[^.!?]{0,170}\b(?:extract|summari[sz]e)\b)",
         re.IGNORECASE,
     ),
     "prose editing": re.compile(
-        r"(?:润色[^。]{0,32}(?:自然|表达|文字)|(?:自然|表达|文字)[^。]{0,32}润色|"
+        r"(?:^(?:去除|消除|去掉).{0,16}(?:ai|机器).{0,6}(?:痕迹|腔|味)|"
+        r"^(?:remove (?:signs of )?ai[- ](?:generated )?writing|(?:use when asked to )?humanize ai[- ]generated text)|"
+        r"润色[^。]{0,32}(?:自然|表达|文字)|(?:自然|表达|文字)[^。]{0,32}润色|"
         r"\b(?:edit(?:ing)?|polish(?:ing)?|rewrit(?:e|ing))\b[^.!?]{0,40}\b(?:text|prose|copy)\b"
         r"[^.!?]{0,50}\b(?:natural|human-written|clarity)\b)",
         re.IGNORECASE,
@@ -143,20 +167,43 @@ _SUPPLIED_TEXT_PURPOSES = {
 
 
 def _supplied_text_purpose(request: str) -> str | None:
+    if target := _DEPLOY_TO.search(request):
+        return "deploy to " + target[1]
+    if "pdf" in request and "合并" in request and not re.search(r"不.{0,3}合并|别合并", request):
+        return "merge PDF"
+    if "视频" in request and re.search(r"总结|摘要|概括", request) and "视频会议" not in request:
+        return "video summary"
+    make_skill = re.search(r"技能|\bskills?\b", request) and not re.search(r"不要|无需|不用|别再", request)
+    if make_skill and re.search(r"拆书|(?:本书|书籍|书里|书中).{0,24}(?:拆|提炼|蒸馏|提取|变成|做成|转为)", request):
+        return "book to skills"
+    if (re.search(r"思维方式|思考方式|思维框架|思考框架|解决问题的思路", request)
+            and (make_skill or re.search(r"蒸馏|提炼|提取", request))):
+        return "personal perspective"
+    if re.search(r"论文|学术", request) and re.search(r"润色|中式英语|chinglish|互译|翻成|翻译", request):
+        return "academic editing"
     if _MEETING_INPUT.search(request) and _MEETING_ACTION.search(request) and not _OTHER_MEETING_OUTPUT.search(request):
         return "meeting notes"
-    if (_PROSE_INPUT.search(request) and _PROSE_ACTION.search(request)
-            and not re.search(r"翻译|考试|学术论文|广告|营销", request)):
+    if ((_HUMANIZE.search(request) or (_PROSE_INPUT.search(request) and _PROSE_ACTION.search(request)))
+            and not re.search(r"翻译|考试|论文|简历|广告|营销|解释|讨论|科普|原理|什么意思|"
+                              r"(?:不要|不用|无需|别)[^,。;]{0,12}(?:润色|改写)|介绍.{0,10}去除", request)):
         return "prose editing"
     return None
 
 
-def _matches_supplied_text_purpose(capability: Capability, purpose: str) -> bool:
-    metadata = capability.source_metadata
-    descriptions = metadata.get("purpose_descriptions", [capability.description])
+def matches_declared_purpose(metadata: dict, description: str, purpose: str) -> bool:
+    descriptions = metadata.get("purpose_descriptions", [description])
     roles = metadata.get("purpose_role_context", [])
+    if purpose.startswith("deploy to "):
+        return (purpose.removeprefix("deploy to ") in _tokenize(description)
+                and re.search(r"部署|\bdeploy\w*", description, re.IGNORECASE) is not None)
     return any(isinstance(value, str) and _SUPPLIED_TEXT_PURPOSES[purpose].search(value[:800])
                for group in (descriptions, roles) if isinstance(group, (list, tuple)) for value in group)
+
+
+def matches_purpose_query(query: str, metadata: dict, description: str) -> bool:
+    """Keyword search can suggest a purpose even if the request lacks an object."""
+    purpose = "prose editing" if query == "润色" or re.fullmatch(_MACHINE_STYLE, query) else _supplied_text_purpose(query)
+    return bool(purpose and matches_declared_purpose(metadata, description, purpose))
 
 
 def _anchor_groups(*groups: tuple[str, ...]) -> tuple[frozenset[str], ...]:
@@ -367,6 +414,7 @@ class CapabilityPlan:
     missing: tuple[str, ...]
     include_pilot: bool = False
     rejected_total: int | None = None
+    needs_clarification: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         rejected = [item.to_dict() for item in self.rejected]
@@ -395,6 +443,93 @@ class _Evaluation:
     score: int
     evidence: tuple[str, ...]
     reason: str | None = None
+    purpose: str | None = None
+
+
+_SELECTOR = re.compile(
+    r"(?:(?P<negative>不要|不必|不需要|无需|禁止|(?<!特)别|不)\s*再?|^|(?<=[\s,;.!?。请先再也想我你]))"
+    r"(?:使用|调用|启用|选用|改用|用|让)\s*|(?P<negative_en>\b(?:don't|do not|never)\s+use\b)\s*"
+)
+_NAME_END = re.compile(r"^[」』”’\"']?\s*(技能|专家)")
+_KINDS = {"技能": "skill", "专家": "expert"}
+_NameKey = tuple[str, str]
+
+
+def _declared_aliases(capability: Capability) -> set[str]:
+    # A labeled, quoted trigger is a name hint, not an unconditional task instruction.
+    aliases = set()
+    for clause in re.findall(r"触发词\s*[:：]([^。；\n]{1,256})", capability.description):
+        aliases.update(re.findall(r"「([\u3400-\u9fff]{2,16})」", clause))
+    return aliases
+
+
+def _name_index(capabilities: tuple[Capability, ...]):
+    names: dict[str, set[_NameKey]] = {}
+    triggers: dict[tuple[str, str], set[_NameKey]] = {}
+    for item in capabilities:
+        key = (item.type, unicodedata.normalize("NFKC", item.id).lower())
+        labels = [item.id, item.name]
+        for alias in _declared_aliases(item):
+            triggers.setdefault((alias, item.type), set()).add(key)
+        for field in ("display_names", "supplemental_names", "purpose_role_context"):
+            values = item.source_metadata.get(field, ())
+            if isinstance(values, (tuple, list)):
+                labels.extend(values)
+        for label in labels:
+            if isinstance(label, str) and 0 < len(label) <= 128:
+                names.setdefault(unicodedata.normalize("NFKC", label).strip().lower(), set()).add(key)
+    return names, triggers
+
+
+def _name_at(text: str, start: int, names, triggers):
+    stop = min(start + 160, len(text))
+    target = text[start:stop].lstrip("「『“‘\"'")
+    for length in range(min(128, len(target)), 0, -1):
+        name = target[:length]
+        keys = names.get(name) or (names.get(name[1:]) if name.startswith("@") else None)
+        rest = target[length:]
+        typed = _NAME_END.match(rest)
+        if typed:
+            kind = _KINDS[typed[1]]
+            keys = {key for key in keys or () if key[0] == kind} or triggers.get((name, kind))
+            rest = rest[typed.end():]
+        elif rest and not re.match(r"[\s」』”’\"',;.!?。、]|帮我|帮忙|来|处理|创作|创建|整理|润色|或|和", rest):
+            continue
+        if keys:
+            exact = {key for key in keys if key[1] == name}
+            return name, exact or keys, stop - len(rest)
+    unknown = (re.match(r"(@[a-z0-9_-]+)", target)
+               or re.match(r"(?:不存在的)?([^\s,;.!?。]{1,40}?)[」』”’\"']?\s*(?:技能|专家)", target))
+    if unknown:
+        return unknown[1], set(), stop - len(target) + unknown.end()
+    return None
+
+
+def _named_operations(part: str, names, triggers):
+    """Resolve direct names within one operation, before tokenizing the remaining text."""
+    included, excluded, missing = set(), set(), []
+    spans = []
+    for match in _SELECTOR.finditer(part):
+        if spans and match.start() < spans[-1][1]:
+            continue
+        negative = match["negative"] or match["negative_en"]
+        start = match.end()
+        while choice := _name_at(part, start, names, triggers):
+            name, keys, end = choice
+            if negative:
+                excluded.update(keys)
+            elif len(keys) == 1:
+                included.update(keys)
+            else:
+                missing.append(("ambiguous" if keys else "unknown") + " capability: " + name)
+            spans.append((start, end))
+            joiner = re.match(r"[」』”’\"']?\s*(?:、|或|和|与|\bor\b|\band\b)\s*", part[end:])
+            if not joiner:
+                break
+            start = end + joiner.end()
+    for start, end in reversed(spans):
+        part = part[:start] + " " + part[end:]
+    return part, included, excluded, missing
 
 
 def resolve_task(
@@ -429,6 +564,9 @@ def resolve_task(
     identifier_pattern = "|".join(re.escape(value) for value in identifiers) or r"(?!)"
     literal_pattern = "|".join(re.escape(value) for value in identifiers if value.startswith('@')) or r"(?!)"
     task_input, quoted_references = _hide_task_material(normalized_task.lower(), capabilities)
+    names, triggers = _name_index(capabilities) if _SELECTOR.search(task_input) else ({}, {})
+    excluded = set()
+    unresolved = []
     quoted_pattern = "|".join(re.escape(value) for value in quoted_references) or r"(?!)"
     reference_pattern = re.compile(
         rf"(?P<quoted>{quoted_pattern})|(?<![\w-])(?:"
@@ -436,7 +574,10 @@ def resolve_task(
     task_contexts = []
     for part in _task_parts(task_input):
         part = _NEGATED_TEXT_CLAUSE.sub(r"\1", part)
-        references = set()
+        part, references, denied, missing_names = _named_operations(part, names, triggers)
+        excluded.update(denied)
+        unresolved.extend(missing_names)
+        named_only = bool(references or missing_names)
         for match in reference_pattern.finditer(part):
             if match.group('quoted') is not None:
                 references.update(quoted_references[match.group('quoted')])
@@ -446,14 +587,20 @@ def resolve_task(
         purpose = re.sub(r"(?:现成|现有|已经写好|已写好)的?会议(?:纪要|记录)(?=\s*(?:发给|发送|转发))",
                          " ", purpose)
         tokens = _task_tokens(purpose)
-        task_contexts.append((part, tokens, tokens | ({"小红书"} if "小红书" in purpose else set()),
-                              references, _supplied_text_purpose(purpose)))
+        if named_only:
+            task_contexts.append((part, set(), set(), references, None))
+        else:
+            task_contexts.append((part, tokens, tokens | ({"小红书"} if "小红书" in purpose else set()),
+                                  references, _supplied_text_purpose(purpose)))
     context_tokens = set().union(*(context for _, _, context, _, _ in task_contexts))
     evaluations: list[_Evaluation] = []
     for capability in capabilities:
+        identifier = unicodedata.normalize("NFKC", capability.id).lower()
+        if (capability.type, identifier) in excluded:
+            continue
         score, evidence, matched_context = 0, (), context_tokens
+        matched_purpose = None
         for part, tokens, context, references, purpose in task_contexts:
-            identifier = unicodedata.normalize("NFKC", capability.id).lower()
             explicit = (None, identifier) in references or (capability.type, identifier) in references
             # An explicit selector contributes tokens only to its referenced identity.
             candidate_tokens = tokens | ({identifier} | _tokenize(identifier) if explicit else set())
@@ -466,21 +613,25 @@ def resolve_task(
                     rf"\b(?:use|using|via|with)\s+{re.escape(identifier)}\s*(?=$|[,;.!?])", part))
             scoped = (purpose is not None and not explicit and identifier not in tokens
                       and capability.source_metadata.get("admission_kind") in _SUPPLIED_TEXT_ADMISSION_KINDS)
-            if scoped and not _matches_supplied_text_purpose(capability, purpose):
+            if scoped and not matches_declared_purpose(capability.source_metadata, capability.description, purpose):
                 continue
             candidate_score, candidate_evidence = _match(capability, candidate_tokens, implicit_id)
+            if explicit:
+                candidate_score = max(MIN_MATCH_SCORE, candidate_score)
+                candidate_evidence = (*candidate_evidence, "explicit capability reference")
             if scoped:
                 candidate_score = max(MIN_MATCH_SCORE, candidate_score)
                 candidate_evidence = (*candidate_evidence, f"matched declared purpose: {purpose}")
             if candidate_score > score and (scoped or _has_task_context(capability, candidate_context, implicit_id)):
                 score, evidence, matched_context = candidate_score, candidate_evidence, candidate_context
+                matched_purpose = purpose if scoped else None
         reason = _eligibility_reason(
             capability,
             normalized_agent,
             task_tokens=matched_context,
             include_pilot=include_pilot,
         )
-        evaluations.append(_Evaluation(capability, score, evidence, reason))
+        evaluations.append(_Evaluation(capability, score, evidence, reason, matched_purpose))
 
     selected_evaluations: list[_Evaluation] = []
     rejected: list[RejectedCandidate] = []
@@ -508,6 +659,10 @@ def resolve_task(
                 )
             )
 
+    # A direct editing method already covers the rewrite. Keep explicitly requested experts.
+    if any(item.purpose == "prose editing" and item.capability.type == "skill" for item in selected_evaluations):
+        selected_evaluations = [item for item in selected_evaluations
+                                if item.purpose != "prose editing" or item.capability.type != "expert"]
     selected_keys = {(item.capability.type, item.capability.id) for item in selected_evaluations}
     for item in evaluations:
         key = (item.capability.type, item.capability.id)
@@ -553,7 +708,14 @@ def resolve_task(
         )
         for item in selected_evaluations
     )
-    missing = () if selected else ("no eligible capability matched task",)
+    if not selected and not unresolved and re.fullmatch(r"[\u3400-\u9fff]{2,8}", normalized_task):
+        # A short keyword may name more than one purpose. No binding or read step is issued.
+        choices = sorted({f"{item.capability.type}/{item.capability.id}" for item in evaluations
+                          if item.reason is None and item.capability.type in _SELECTION_LIMITS
+                          and normalized_task in item.capability.description})
+        if len(choices) > 1 and normalized_task not in _CONTEXT_WEAK_TOKENS | _GENERIC_ACTIONS:
+            unresolved.append(f"请明确“{normalized_task}”的用途。相关候选有 " + "、".join(choices[:3]))
+    missing = tuple(unresolved) or (() if selected else ("no eligible capability matched task",))
     return CapabilityPlan(
         task_text=normalized_task,
         agent=normalized_agent,
@@ -562,6 +724,7 @@ def resolve_task(
         rejected=tuple(rejected),
         missing=missing,
         rejected_total=rejected_total,
+        needs_clarification=bool(unresolved),
     )
 
 
@@ -855,6 +1018,8 @@ def _declared_purpose_match(capability: Capability, task_tokens: set[str], impli
         tokens = _context_anchor_tokens(trigger)
         if tokens and tokens <= task_tokens:
             matches.update(_purpose_segment_matches(trigger, task_tokens, explicit=True))
+    if len(matches) == 1 and matches <= _declared_aliases(capability):
+        return set(), False
     return matches, compact
 
 
@@ -873,6 +1038,8 @@ def _purpose_segment_matches(value: str, task_tokens: set[str], *, explicit: boo
     }
     if explicit:
         return matches
+    if matches <= _GENERIC_ACTIONS:
+        return set()
     if any(not _CJK_SEQUENCE.fullmatch(token) for token in matches):
         if _has_english_context_support(value_tokens, task_tokens, value):
             return matches
@@ -1031,7 +1198,7 @@ def _hide_task_material(text: str, capabilities: tuple[Capability, ...]) -> tupl
     if label:
         text = text[:label.start()]
     heads = re.compile(r"(?:^|[,;.!?\n。；！？]|\band\s+)\s*"
-                       r"(?:(?:please|just|first|then|next|do not|don't|never)\s+|help\s+me\s+|(?:请|先|再|然后)\s*)*"
+                       r"(?:(?:please|just|first|then|next|do not|don't|never)\s+|help\s+me\s+|(?:请|先|再|然后|只|仅|帮我|把|将)\s*)*"
                        r"(?P<action>(?:translate|rewrite|polish|format|proofread|summarize|analyze|review|check|"
                        r"book|buy|reserve|create|make|generate|build|prepare|handle|manage|write)\b|"
                        r"翻译|改写|润色|格式化|总结|分析|审查|整理|预订|购买)")
@@ -1039,7 +1206,10 @@ def _hide_task_material(text: str, capabilities: tuple[Capability, ...]) -> tupl
     def replace_material(match: re.Match[str]) -> str:
         delimiter_size = 3 if match.group(0).startswith('```') else 1
         identifier = match.group(0)[delimiter_size:-delimiter_size].strip()
-        if re.search(r"\b(?:use|using|via|with)\s+$", text[:match.start()]):
+        preceding = text[:match.start()]
+        if re.search(r"\b(?:don't|do not|never)\s+use\s+$", preceding):
+            return identifier
+        if re.search(r"\b(?:use|using|via|with)\s+$", preceding):
             matches = {(item.type, unicodedata.normalize("NFKC", item.id).lower()) for item in capabilities if identifier in {
                 unicodedata.normalize("NFKC", item.id).lower(),
                 unicodedata.normalize("NFKC", item.name).lower(),
@@ -1053,6 +1223,8 @@ def _hide_task_material(text: str, capabilities: tuple[Capability, ...]) -> tupl
                 return identifier
         operations = list(heads.finditer(outer, 0, match.start()))
         if re.match(r"\s*(?:[一二三四五六七八九十\d]+个字)?(?:原样|照抄).{0,12}文件名", text[match.end():]):
+            return ' '
+        if re.search(r"(?:翻译|译成|改写|润色)[^,;。！？\n]{0,24}[:：]\s*$", outer[:match.start()]):
             return ' '
         if operations and operations[-1].group('action') in {
             'translate', 'rewrite', 'polish', 'format', 'proofread', '翻译', '改写', '润色', '格式化',
@@ -1116,8 +1288,9 @@ def _task_parts(text: str) -> tuple[str, ...]:
     normalized = _normalize_task_text(text)
     # shortcut: explicit operation heads, extend with independent scope regressions.
     parts = re.split(
+        r"[,;.!?\n。！？；，]\s*(?=(?:然后|再|另请)(?:请|帮我)?(?:用|使用|调用|整理|总结|润色|改写|翻译))|"
         r"[,;.!?\n。！？；，]?\s*(?=(?:另外|顺便)(?:请|帮我|再)*"
-        r"(?:把|将|查|看|发|做|整理|梳理|总结|润色|改写|翻译|给[^,。]{1,16}(?:发|写|回)))|"
+        r"(?:用|使用|调用|把|将|查|看|发|做|整理|梳理|总结|润色|改写|翻译|给[^,。]{1,16}(?:发|写|回)))|"
         r"(?:\band\s+|[,;.!?\n]\s*)(?=(?:(?:please|just|then)\s+|be\s+sure\s+to\s+)*"
         r"(?:create|make|generate|prepare|build|write|handle|manage|book|buy|reserve|translate|review|check)\b)",
         normalized,

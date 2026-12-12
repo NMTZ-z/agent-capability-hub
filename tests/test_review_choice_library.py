@@ -205,6 +205,37 @@ class ReviewChoiceLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'repository'):
             build_review_choice_catalog(other_repository, acquired=[self.service.read('fixture-0', 'skill')])
 
+    def test_search_finds_display_names_without_losing_profession_or_indexing_body(self):
+        (self.repo / self.ids[0] / 'SKILL.md').write_text(
+            "---\ndisplay_name: 青岚笔记\ndescription: '整理文字。\n  触发词：「青岚」。'\n---\n# 仅正文")
+        (self.repo / self.ids[1] / 'PLAYBOOK.md').write_text(
+            "---\ndisplayName:\n  zh: 青岚\n  en: Blue Haze\nprofession:\n  zh: 写作顾问\n---\n# 仅正文")
+        sha = commit(self.repo)
+        self.catalog['source']['commit'] = sha
+        for item in self.catalog['items']:
+            item['review_version'] = sha
+        self.manifest = build_review_release(self.catalog, release_id='names', publisher='Fixture',
+                                             statement='Select after review')
+        self.configured(ids=self.ids[:2])
+        self.assertEqual({c['id'] for c in self.service.search('青岚')}, {'fixture-0', 'fixture-1'})
+        for query, expected in [('青岚笔记', 'fixture-0'), ('写作顾问', 'fixture-1'), ('Blue Haze', 'fixture-1')]:
+            with self.subTest(query=query):
+                self.assertEqual([c['id'] for c in self.service.search(query)], [expected])
+        self.assertEqual(self.service.search('仅正文'), [])
+
+    def test_display_name_alone_is_not_evidence_of_purpose(self):
+        (self.repo / self.ids[0] / "SKILL.md").write_text("---\ndisplay_name: 青藤\n---\n# Guide")
+        sha = commit(self.repo)
+        self.catalog["source"]["commit"] = sha
+        for item in self.catalog["items"]:
+            item["review_version"] = sha
+        self.manifest = build_review_release(self.catalog, release_id="names", publisher="Fixture",
+                                             statement="Select after review")
+        self.configured(ids=self.ids[:1])
+        metadata = self.service.search("青藤")[0]["source_metadata"]
+        self.assertEqual(metadata["purpose_status"], "unknown")
+        self.assertEqual(metadata["purpose_evidence"]["fields"], [])
+
     def test_chinese_search_matches_related_terms_without_using_review_remarks(self):
         (self.repo / self.ids[0] / 'SKILL.md').write_text(
             '---\ndescription: 从会议转写中提取行动项\n---\n# Guidance\n', encoding='utf-8')

@@ -272,7 +272,7 @@ def _frontmatter_description(path: Path) -> str:
 
 def package_metadata(source: str) -> dict[str, object]:
     # shortcut: accepts scalar and simple list frontmatter, unsupported YAML stays unknown, add a YAML parser only if source formats require it.
-    lines = source.split("\n")
+    lines = source.replace("\r\n", "\n").split("\n")
     if not lines or lines[0].rstrip(" \t") != "---":
         return {}
     end = next((index for index in range(1, len(lines)) if lines[index].rstrip(" \t") == "---"), None)
@@ -280,13 +280,14 @@ def package_metadata(source: str) -> dict[str, object]:
         return {}
     values: dict[str, object] = {}
     for index in range(1, end):
-        if re.fullmatch(r"profession:[ \t]*", lines[index]):
-            profession = _frontmatter_profession(lines, index + 1, end)
-            if profession is not None:
-                values["profession"] = profession
+        localized = re.fullmatch(r"(profession|displayName):[ \t]*", lines[index])
+        if localized:
+            names = _localized_names(lines, index + 1, end)
+            if names is not None:
+                values[localized[1]] = names
             continue
         match = re.fullmatch(
-            r"(description(?:_zh|_en)?|triggers|dependencies|compatibility|version):[ \t]*(.*)",
+            r"(description(?:_zh|_en)?|displayName|display_name(?:_en)?|triggers|dependencies|compatibility|version):[ \t]*(.*)",
             lines[index],
         )
         if match is None:
@@ -307,6 +308,14 @@ def package_metadata(source: str) -> dict[str, object]:
                         content.append(line[indent:] if len(line) >= indent else "")
                     values[key] = _block_description(content, block.group(1), block.group(2))
             elif value:
+                # Only indented continuation lines belong to this scalar.
+                if value[0] in "'\"" and (len(value) == 1 or not value.endswith(value[0])):
+                    parts = [value]
+                    for line in lines[index + 1:end]:
+                        if line and not line.startswith(" "):
+                            break
+                        parts.append(line.strip())
+                    value = " ".join(parts)
                 scalar = _plain_frontmatter_scalar(value)
                 if scalar:
                     values[key] = scalar
@@ -353,8 +362,8 @@ def package_metadata(source: str) -> dict[str, object]:
     return values
 
 
-def _frontmatter_profession(lines: list[str], start: int, end: int) -> dict[str, str] | None:
-    """Read only a flat, two-space `profession.en`/`.zh` mapping.
+def _localized_names(lines: list[str], start: int, end: int) -> dict[str, str] | None:
+    """Read only a flat, two-space en/zh mapping.
 
     Unsupported YAML structures are deliberately left unknown.
     """

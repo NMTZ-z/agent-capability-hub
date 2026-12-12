@@ -188,6 +188,13 @@ Write explanatory product copy.
                                 "tags = [" + ", ".join(f'"{tag}"' for tag in tags) + "]")
         manifest.write_text(text, encoding="utf-8")
 
+    def test_search_and_resolution_share_the_prose_purpose(self):
+        for query in ("润色", "去除 AI 味", "稿子去掉机器味"):
+            with self.subTest(query=query):
+                ids = [item["id"] for item in self.library.search(query)]
+                self.assertIn("humanizer", ids)
+                self.assertNotIn("panshi-customer-visit-agent", ids)
+
     def test_bilingual_natural_tasks_select_declared_purpose_not_crm_body(self):
         for task in (
             "润色首次使用介绍，去除 AI 腔",

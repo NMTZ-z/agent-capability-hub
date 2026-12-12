@@ -9,10 +9,13 @@ import copy
 from contextvars import ContextVar
 from dataclasses import replace
 import hashlib
+from importlib.resources import files
+import json
 import os
 from pathlib import Path
 import re
 import tempfile
+import unicodedata
 from urllib.parse import urlparse, unquote
 
 from . import reviewed_library as _reviewed_library
@@ -24,9 +27,14 @@ from .maintainer_declarations import entry_path
 from .maintainer_library import HostDecision, MaintainerLibrary, _UNSET
 from .maintainer_results import digest
 from .importer.workbuddy import package_metadata
+from .resolver import matches_purpose_query
 from .review_catalog import is_review_choice
 from .reviewed_library import _component, _json
 from .source_capacity import SourceBudget
+
+
+# Supplemental public names belong to the exact verified entry, never a reused ID.
+_SOURCE_NAMES = json.loads(files("ach").joinpath("resources/source-names.json").read_text(encoding="utf-8"))
 
 
 _ACTIVE_REVIEW_CHOICE_QUERY = ContextVar("ach_review_choice_query", default=None)
@@ -1296,6 +1304,15 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         purpose_fields = [key for key in ("description", "description_zh", "description_en")
                           if isinstance(values.get(key), str) and values[key].strip()]
         purpose_fields.extend(f"profession.{key}" for key in ("en", "zh") if key in profession)
+        display_names = []
+        name_fields = []
+        for field in ("displayName", "display_name", "display_name_en"):
+            raw = values.get(field)
+            localized = raw if isinstance(raw, dict) else {"": raw}
+            for locale, name in localized.items():
+                if isinstance(name, str) and name and len(name) <= 128:
+                    display_names.append(name)
+                    name_fields.append(f"{field}.{locale}" if locale else field)
         descriptions = []
         for key in ("description", "description_zh", "description_en"):
             value = values.get(key)
@@ -1311,6 +1328,7 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         purpose_evidence = {"source_path": entry_path, "source_commit": source["commit"],
                             "source_blob_oid": source_file.get("blob_oid") if source_file else None,
                             "fields": purpose_fields}
+        supplemental = _SOURCE_NAMES.get(purpose_evidence["source_blob_oid"], {})
         return {
             "description": purpose_description,
             "purpose_name": profession.get("zh") or profession.get("en") or result["id"],
@@ -1330,6 +1348,10 @@ class ReviewChoiceLibrary(MaintainerLibrary):
                                         "source_tree_oid": source["tree_oid"],
                                         "declared_version": declared_version,
                                         "purpose_role_context": role_context,
+                                        "display_names": display_names,
+                                        "display_name_fields": name_fields,
+                                        "supplemental_names": supplemental.get("names", []),
+                                        "name_reference": supplemental.get("reference"),
                                         "purpose_descriptions": descriptions,
                                         "purpose_evidence": purpose_evidence,
                                         "review_version": result["source"]["commit"] if "review" in result else None},
@@ -1337,9 +1359,13 @@ class ReviewChoiceLibrary(MaintainerLibrary):
 
     @staticmethod
     def _matches_query(value, card, query):
-        terms = " ".join([value["id"], card["name"], card["description"], *card["tags"], *card["dependencies"]]).casefold()
-        query = query.strip().casefold()
-        if query in terms:
+        metadata = card["source_metadata"]
+        terms = " ".join([value["id"], card["name"], card["description"], *card["tags"], *card["dependencies"],
+                          *metadata.get("display_names", []), *metadata.get("supplemental_names", []),
+                          *metadata.get("purpose_role_context", [])])
+        terms = unicodedata.normalize("NFKC", terms).casefold()
+        query = unicodedata.normalize("NFKC", query).strip().casefold()
+        if query in terms or matches_purpose_query(query, metadata, card["description"]):
             return True
         if re.fullmatch(r"[\u3400-\u9fff]{2,12}", query) and len(query) % 2 == 0:
             aliases = {"会议": ("会议", "meeting"), "纪要": ("纪要", "minutes", "notes", "行动项"),
