@@ -185,8 +185,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="confirm that the Git-managed catalog sidecar may be changed",
     )
 
+    lint = subparsers.add_parser("catalog-lint", help="audit metadata on verified review-choice cards")
+    lint.add_argument("--items", action="store_true", help="include missing fields per typed capability")
+
     resolve = subparsers.add_parser("resolve", help="build a deterministic capability plan for a task")
     resolve.add_argument("task_text")
+    resolve.add_argument("--detail", choices=("summary", "full"), default="summary",
+                         help="return a compact plan or full diagnostics")
     resolve.add_argument("--agent", default=None, help="optional target Agent, for example codex or hermes")
     resolve.add_argument(
         "--include-pilot",
@@ -597,6 +602,18 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report.get("ok") else 1
+    if args.command == "catalog-lint":
+        from .purpose_catalog import lint_review_choice_catalog
+        from .review_choice_library import ReviewChoiceLibrary
+
+        try:
+            cards = ReviewChoiceLibrary(root).capabilities()
+            report = lint_review_choice_catalog(cards, items=args.items)
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "resolve":
         try:
             response = resolve_task_response(
@@ -604,6 +621,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.task_text,
                 agent=args.agent,
                 include_pilot=args.include_pilot,
+                detail=args.detail,
                 codex_home=args.codex_home,
                 hermes_skills_root=args.hermes_skills_root,
             )

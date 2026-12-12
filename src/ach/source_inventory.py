@@ -12,6 +12,8 @@ from . import github_package as github
 def list_github_packages(collection_url: str, *, capability_type="skill", offset=0, limit=50):
     result = {"status": "unavailable", "inventory_complete": False, "items": [],
               "source_url": collection_url, "package_bodies_downloaded": False,
+              "local_status_checked": False, "local_inventory_tool": "get_maintainer_library_status",
+              "scope": "上游固定版本的目录清单。not_downloaded 表示本次只列目录，未查询本地库存或授权状态。",
               "formal_library_entry": False, "execution_authorized": False}
     try:
         if capability_type not in {"skill", "expert"}:
@@ -61,8 +63,7 @@ def list_github_packages(collection_url: str, *, capability_type="skill", offset
                       tree_sha=tree_sha, total=len(rows), offset=offset, limit=limit,
                       next_offset=offset + limit if offset + limit < len(rows) else None,
                       items=rows[offset:offset + limit],
-                      inventory_digest=hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest(),
-                      scope="all immediate package directories in this pinned collection; metadata is not download or approval")
+                      inventory_digest=hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest())
     except HTTPError as error:
         result.update(status="missing" if error.code == 404 else "access_denied" if error.code in {401, 403, 429}
                       else "unavailable", detail=f"GitHub HTTP {error.code}; stop without retry or alternate route")

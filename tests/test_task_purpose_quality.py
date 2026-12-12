@@ -19,6 +19,30 @@ from tests.test_review_catalog import minimal_catalog
 
 
 class TaskPurposeQualityTests(unittest.TestCase):
+    def test_catalog_lint_distinguishes_missing_fields_from_chinese_text(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from ach.cli import main
+
+        def run(*options):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["--root", str(self.root), "catalog-lint", *options]), 0)
+            return json.loads(out.getvalue())
+
+        overview = run()
+        self.assertNotIn("items", overview)
+        report = run("--items")
+        self.assertEqual(len(report["items"]), overview["checked"])
+        self.assertEqual(report["missing_counts"], overview["missing_counts"])
+        cards = {i["id"]: i["missing"] for i in report["items"]}
+        self.assertNotIn("description_zh", cards["humanizer"])
+        self.assertIn("triggers", cards["humanizer"])
+        self.assertIn("description_zh", cards["panshi-customer-visit-agent"])
+        self.assertNotIn("chinese_description", cards["panshi-customer-visit-agent"])
+        self.assertIn("display_name", cards["ai-meeting-notes"])
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="ach-task-purpose-", dir="/private/tmp")
         self.addCleanup(self.temporary.cleanup)
@@ -187,6 +211,26 @@ Write explanatory product copy.
             text = text.replace('tags = ["html", "landing-page", "介绍页"]',
                                 "tags = [" + ", ".join(f'"{tag}"' for tag in tags) + "]")
         manifest.write_text(text, encoding="utf-8")
+
+    def test_mcp_summary_omits_unknowns_and_the_card_preserves_evidence(self):
+        from unittest.mock import patch
+        from ach.server.mcp_server import create_server
+        from tests.test_mcp_server import fake_mcp_modules
+        modules = dict(zip(("mcp", "mcp.server", "mcp.server.fastmcp"), fake_mcp_modules()))
+        with patch.dict(sys.modules, modules):
+            tools = create_server(self.root).tools
+        results = tools["search_capabilities"]("humanizer")
+        summary = next(i for i in results["items"] if i["id"] == "humanizer")
+        self.assertNotIn("readiness", summary)
+        self.assertNotIn("source_metadata", summary)
+        self.assertNotIn("catalog_source_metadata", summary)
+        self.assertFalse(results["execution_authorized"])
+        self.assertIn("AI 写作痕迹", summary["description"])
+        step = summary["next_call"]
+        full = tools[step["tool"]](**step["arguments"])
+        self.assertEqual(full["readiness"], "unknown")
+        self.assertEqual(full["review"]["primary_conclusion"], summary["review_status"])
+        self.assertEqual(len(full["source_metadata"]["purpose_evidence"]["source_blob_oid"]), 40)
 
     def test_search_and_resolution_share_the_prose_purpose(self):
         for query in ("润色", "去除 AI 味", "稿子去掉机器味"):

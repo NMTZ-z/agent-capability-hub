@@ -11,6 +11,61 @@ from tests.test_english_purpose_precision import card
 
 
 class ChineseRoutingTests(unittest.TestCase):
+    def test_minutes_from_recordings_preserve_the_transcript_prerequisite(self):
+        cards = [card("editor", "skill", "去除文稿中的 AI 写作痕迹"),
+                 card("minutes", "expert", "Summarize a meeting and extract action items."),
+                 card("pages", "skill", "会议纪要和周报在线生成网页。")]
+        plan = resolve_task("先把这场会议的录音整理成纪要，再润色这份公告。", cards)
+        self.assertEqual([v.id for v in plan.selected], ["minutes", "editor"])
+        self.assertIn("转写", str(plan.missing))
+        self.assertTrue(plan.needs_clarification)
+        for request in ("整理会议录音的转写稿，列出决定。", "根据会议录音的文字版整理纪要。"):
+            with self.subTest(task=request):
+                plan = resolve_task(request, cards)
+                self.assertEqual([v.id for v in plan.selected], ["minutes"])
+                self.assertFalse(plan.missing)
+        for task in ("只下载会议录音", "不要整理会议录音，帮我润色这份公告。"):
+            with self.subTest(task=task):
+                plan = resolve_task(task, cards)
+                self.assertNotIn("转写", str(plan.missing))
+                self.assertNotIn("minutes", [v.id for v in plan.selected])
+
+    def test_polishing_documents_uses_the_content_not_the_delivery_channel(self):
+        cards = [card("editor", "skill", "去除文稿中的 AI 写作痕迹"),
+                 card("inbox", "skill", "发送邮件和查询邮件收件箱。"),
+                 card("builder", "skill", "创建与发布报告、公告和通知。"),
+                 card("minutes", "expert", "Summarize a meeting and extract action items.")]
+        for task in ("帮我润色这封邮件", "润色一下这份报告", "帮我润色这个通知",
+                     "润色这份公告。", "把这段发言稿润色一下", "帮我润色一下这份新闻稿",
+                     "只润色已有会议纪要，不要重新整理。", "润色通知"):
+            with self.subTest(task=task):
+                self.assertEqual([v.id for v in resolve_task(task, cards).selected], ["editor"])
+        for task in ("不要润色报告", "帮我发送这封邮件", "把这份公告翻译成英语",
+                     "解释一下润色邮件的原理", "只检查这份报告，不要润色。", "请润色学术报告"):
+            with self.subTest(task=task):
+                self.assertNotIn("editor", [v.id for v in resolve_task(task, cards).selected])
+
+    def test_editor_alternative_does_not_consume_the_expert_slot_for_a_different_task(self):
+        cards = [card("a-editor", "expert", "润色文字使其自然"),
+                 card("z-notes", "expert", "Summarize a meeting and extract action items."),
+                 card("polish", "skill", "去除文章中 AI 写作痕迹")]
+        for task, expected in (
+            ("整理会议记录，顺便润色这段通知。", ["z-notes", "polish"]),
+            ("润色这段通知，顺便整理会议记录。", ["z-notes", "polish"]),
+            ("整理会议记录。请再帮我润色这段文稿。", ["z-notes", "polish"]),
+            ("整理会议记录并润色文稿", ["z-notes", "polish"]),
+            ("整理会议记录，同时给这份通知去除 AI 味。", ["z-notes", "polish"]),
+            ("不要整理会议记录并润色文稿", []),
+            ("整理会议记录，别润色这段通知。", ["z-notes"]),
+            ("用 a-editor 专家润色文稿", ["a-editor"]),
+            ("只润色这段文稿", ["polish"]),
+        ):
+            with self.subTest(task=task):
+                plan = resolve_task(task, cards)
+                self.assertEqual([v.id for v in plan.selected], expected)
+                self.assertFalse({v.id for v in plan.rejected}.intersection(expected))
+        self.assertEqual([v.id for v in resolve_task("润色这段文稿", cards[:2]).selected], ["a-editor"])
+
     def test_unknown_named_request_asks_for_the_name_instead_of_silent_fallback(self):
         with tempfile.TemporaryDirectory() as root:
             result = resolve_task_response(Path(root), "用青瓷鲸技能创建新的技能")

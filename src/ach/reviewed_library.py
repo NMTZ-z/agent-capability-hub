@@ -22,6 +22,10 @@ from .registry.manifest import load_capability
 from .registry.store import CapabilityStore
 
 
+class AdmissionBusy(ValueError):
+    """A lock conflict invalidates the whole read, not one catalog entry."""
+
+
 def _fsync_directory(path):
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) |
                          getattr(os, "O_NOFOLLOW", 0))
@@ -121,7 +125,7 @@ class ReviewedLibrary:
         self.requests = self.inbox.base / "imports"
 
     @contextmanager
-    def _locked(self, lock_name="admission.lock"):
+    def _locked(self, lock_name="admission.lock", *, shared=False):
         if (lock_name not in {"admission.lock", "onboarding.lock", "source-update.lock"}
                 and not re.fullmatch(r"background-[0-9a-f]{64}\.lock", lock_name)):
             raise ValueError("unsupported library lock")
@@ -133,9 +137,10 @@ class ReviewedLibrary:
         descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+                fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
             except BlockingIOError as error:
-                raise ValueError("an admission writer is active; do not automatically retry writes") from error
+                raise AdmissionBusy("an admission writer is active; do not automatically retry writes") from error
             try:
                 yield descriptor
             finally:

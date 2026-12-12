@@ -39,6 +39,9 @@ class SourceInventoryTests(unittest.TestCase):
         self.assertEqual(len({p['inventory_digest'] for p in pages}), 1)
         self.assertTrue(all(p['total'] == 12 and p['inventory_complete'] for p in pages))
         self.assertTrue(all(not p['package_bodies_downloaded'] and not p['formal_library_entry'] for p in pages))
+        self.assertTrue(all(p['local_status_checked'] is False for p in pages))
+        self.assertEqual(pages[0]['local_inventory_tool'], 'get_maintainer_library_status')
+        self.assertIn('本地', pages[0]['scope'])
         self.assertFalse(any('/blobs/' in url for url in calls))
 
     def test_mcp_inventory_download_review_and_restart_do_not_auto_admit_all(self):

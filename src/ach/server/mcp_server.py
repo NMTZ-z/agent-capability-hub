@@ -5,6 +5,7 @@ import copy
 from functools import partial, wraps
 import inspect
 from importlib.resources import files as package_files
+import json
 import logging
 from pathlib import Path
 import re
@@ -25,9 +26,10 @@ from ..governance import (
 from ..installer import InstallError
 from ..package_review import review_response_contract
 from ..planning import resolve_task_response
+from ..response_views import Detail, check_detail, search_summary
 from ..registry.indexer import index_repository
 from ..registry.store import AmbiguousCapabilityError, CapabilityStore
-from ..reviewed_library import ReviewedLibrary
+from ..reviewed_library import AdmissionBusy, ReviewedLibrary
 from ..recommended import RecommendedStart, recommended_profile
 from ..source_inventory import list_github_packages
 from ..maintainer_results import digest, release_contract
@@ -178,7 +180,8 @@ def _capability_read_contract() -> dict[str, Any]:
         "first_run": {"next_tool": "get_first_run_status", "guide_field": "onboarding_guide",
                       "source_inventory_tool": "list_source_packages", "acquisition_start_tool": "start_maintainer_acquisition",
                       "recommended_ten_is_total_capacity": False},
-        "response_changes": {"search_capabilities": "results are in items; an empty result includes a hint",
+        "response_changes": {"search_capabilities": "summary items by default; next_call gets one card; detail=full returns legacy fields",
+                             "resolve_task": "summary by default; detail=full for rejection evidence; scores rank within each type",
                              "get_maintainer_library_status": "verified summary by default; request bounded pages with summary_only=false",
                              "resume_maintainer_release": "review-choice jobs are scheduled in the background with the same recovery checks as start_maintainer_acquisition"},
         "task_continuation": {"next_call_location": "selected[].next_call", "read_is_task_completion": False,
@@ -323,6 +326,22 @@ def create_server(
             return await to_thread.run_sync(partial(function, *args, **kwargs), limiter=limiter)
         return call
 
+    def discovery(function):
+        run = off_loop(function)
+
+        @wraps(function)
+        async def call(*args, **kwargs):
+            result = await run(*args, **kwargs)
+            if kwargs.get("detail") == "full":
+                return result
+            # Keep the SDK's output schema and both client representations.
+            # The default indented text copy alone adds several KB per page.
+            from mcp.types import CallToolResult, TextContent
+            text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+            return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent=result)
+
+        return call
+
     offload_write = partial(off_loop, limiter=write_slot)
 
     release_session = ReleaseSession(root, maintainer_release_paths, package_limits=review_package_limits,
@@ -344,6 +363,8 @@ def create_server(
     def managed_card(capability_id, capability_type=None):
         try:
             return review_library.card(capability_id, capability_type)
+        except AdmissionBusy:
+            raise
         except (OSError, ValueError, KeyError, StopIteration):
             return maintainer_library.card(capability_id, capability_type)
     read_only_tool_options = _read_only_tool_options()
@@ -367,7 +388,7 @@ def create_server(
         store.rebuild(index_repository(root))
 
     @server.tool(**read_only_tool_options)
-    @off_loop
+    @discovery
     def search_capabilities(
         query: str,
         types: list[str] | None = None,
@@ -375,15 +396,17 @@ def create_server(
         statuses: list[str] | None = None,
         readiness: list[str] | None = None,
         limit: int = 20,
+        detail: Detail = "summary",
     ) -> dict[str, Any]:
         """按关键词或能力名称检索。整句任务请直接使用 resolve_task。
 
-        Search by keyword or capability name. Returns items and an explicit hint on no matches.
-        Execution requires separate authorization.
+        默认返回短卡片，next_call 查看单项详情。需要原始字段时传 detail="full"。
+        Results are for discovery only. Check requirements and permissions before use.
         """
+        check_detail(detail)
         with CapabilityStore(root / "registry" / "capabilities.db") as store:
             indexed = [
-                item.to_dict()
+                item.to_catalog_dict() if detail == "summary" else item.to_dict()
                 for item in store.search(
                     query,
                     types=types,
@@ -409,6 +432,11 @@ def create_server(
         live = live_review + live_maintainer
         identities = {(x["id"], x["type"]) for x in indexed}
         results = (indexed + [x for x in live if (x["id"], x["type"]) not in identities])[:limit]
+        if detail == "summary":
+            return {"items": [search_summary(item) for item in results], "returned": len(results),
+                    "execution_authorized": False,
+                    "hint": ("摘要省略未知状态。detail_required 表示仅显示部分信息，使用前请查详情核对依赖和审查备注。" if results else
+                             "没有找到匹配项；可以尝试更短的关键词或使用 resolve_task 描述任务。")}
         return {"items": results, "returned": len(results),
                 "hint": None if results else "没有找到匹配项；可以尝试更短的关键词或使用 resolve_task 描述任务。"}
 
@@ -506,21 +534,24 @@ def create_server(
         )
 
     @server.tool(**read_only_tool_options)
-    @off_loop
+    @discovery
     def resolve_task(
         task_text: str = task_text_input,
         agent: str | None = None,
         include_pilot: bool = False,
+        detail: Detail = "summary",
     ) -> dict[str, Any]:
         """自然语言任务的首选入口。用 task_text 传入完整任务。
 
-        Match the full task. Follow selected next_call entries to read guidance; pilot assets require explicit opt-in.
+        默认返回简版计划，detail="full" 查看完整理由。score 只在同类型内排序。
+        Follow selected next_call entries to read guidance; pilot assets require explicit opt-in.
         """
         return resolve_task_response(
             root,
             task_text,
             agent=agent,
             include_pilot=include_pilot,
+            detail=detail,
             codex_home=codex_home,
             hermes_skills_root=hermes_skills_root,
         )
@@ -932,7 +963,7 @@ def create_server(
         "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}})
     @off_loop
     def list_source_packages(capability_type: str = "skill", offset: int = 0, limit: int = 50) -> dict[str, Any]:
-        """List all package directories at the profile's pinned source; metadata only, never approval."""
+        """只列上游固定版本目录。not_downloaded 仅指本次未下载正文。本机受管库请查 get_maintainer_library_status。"""
         source = recommended_profile()["source"]
         plural = {"skill": "skills", "expert": "experts"}.get(capability_type, "invalid")
         url = source["repository"] + "/tree/" + source["commit"] + "/" + plural

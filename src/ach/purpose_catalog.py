@@ -2,8 +2,31 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from collections import Counter
+import re
 
 from .review_catalog import validate_catalog
+
+
+def lint_review_choice_catalog(capabilities, *, items=False):
+    """Report missing declarations on the verified read snapshot, without inferring readiness."""
+    rows = []
+    counts = Counter()
+    for cap in capabilities:
+        meta = cap.source_metadata
+        checks = {
+            "description_zh": "description_zh" in meta["purpose_evidence"]["fields"],
+            "chinese_description": re.search(r"[\u3400-\u9fff]", cap.description),
+            "display_name": meta.get("display_names"),
+            "triggers": cap.tags,
+            "chinese_triggers": any(re.search(r"[\u3400-\u9fff]", v) for v in cap.tags),
+            "declared_version": meta.get("declared_version", "unknown") != "unknown",
+        }
+        missing = [name for name, present in checks.items() if not present]
+        counts.update(missing)
+        rows.append({"id": cap.id, "type": cap.type, "missing": missing})
+    return {"scope": "verified_review_choice_capabilities", "checked": len(rows),
+            "missing_counts": dict(counts), **({"items": rows} if items else {})}
 
 
 def build_review_choice_catalog(review_catalog: dict, *, acquired=()) -> list[dict]:

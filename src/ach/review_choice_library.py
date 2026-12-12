@@ -1024,7 +1024,7 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         if context["final_state_lock_held"]:
             reconcile_trust_and_entries()
         else:
-            with self._locked():
+            with self._locked(shared=True):
                 reconcile_trust_and_entries()
 
     def _query(self, operation, job_id=None, *, final_state_lock_held=False):
@@ -1207,7 +1207,7 @@ class ReviewChoiceLibrary(MaintainerLibrary):
             raise ValueError("capability has no active verified version")
         version_entry = self._version_entry(manifest_digest, item_id)
         if (version_entry / "entry.json").exists():
-            with self._locked():
+            with self._locked(shared=True):
                 candidate, receipt, _, guidance = self._verify_version(manifest_digest, item_id)
                 if require_guidance and not guidance:
                     raise ValueError("guidance_unavailable: complete package has no primary guidance")
@@ -1236,7 +1236,7 @@ class ReviewChoiceLibrary(MaintainerLibrary):
                                           manifest_digest, require_guidance=require_guidance)
 
     def _read_release_version(self, capability_id, capability_type, item_id, job_id, *, require_guidance):
-        with self._locked():
+        with self._locked(shared=True):
             entry = self._safe(self._entry(item_id) / "entry.json")
             if not entry.exists():
                 raise ValueError("capability version is not installed")

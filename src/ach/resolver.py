@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Iterable
@@ -118,7 +119,10 @@ _GENERIC_ACTIONS = {"创建", "新建", "一个", "一份", "新的", "制作", 
 # Everyday phrasing can describe a task without words used in the source
 # language. These patterns pair a bounded request with a declared purpose.
 _MEETING_INPUT = re.compile(r"会议(?:纪要|记录|内容|转写|笔记)|会后记录|开会.{0,12}(?:聊|记录|内容|笔记)")
+_MEETING_RECORDING = re.compile(r"会议的?录音|开会时?的?录音")
 _MEETING_ACTION = re.compile(r"整理|理一理|梳理|总结|汇总|提取|提炼|分开写")
+_DOCUMENT = r"(?:通知|公告|报告|邮件|信件|发言稿|新闻稿|演讲稿|会议纪要)"
+_DOCUMENT_EDIT = re.compile(rf"润色[^,。;!?\n]{{0,14}}{_DOCUMENT}|{_DOCUMENT}[^,。;!?\n]{{0,14}}润色")
 _PROSE_INPUT = re.compile(
     r"文稿|稿子|文章|草稿|原稿|稿件|段落|(?:这|那|以下|下面)(?:一?[段份条篇])?"
     r"(?:内部)?(?:通知|话|文字|文本|文案|原文)|(?:把|将)通知")
@@ -133,7 +137,7 @@ _SOURCE_LABEL = re.compile(r"(?:(?:原文|材料)(?:如下)?|记录如下)\s*[:�
 _OTHER_MEETING_OUTPUT = re.compile(r"(?:整理|改写|做|写|生成)(?:成|为)?(?:一份|一篇)?(?:[周月季年]报|报告|简报|通知|邮件)")
 _DEPLOY_TO = re.compile(r"部署[^,。;!?\n]{0,24}?(?:到|至)\s*([a-z][a-z0-9_-]{1,48})")
 _NEGATED_TEXT_CLAUSE = re.compile(
-    r"(^|[,;.!?\n，。；！？])\s*(?:请|先|也|暂时)*(?:不(?:要|用|必|需要|再)|无需|别)\s*再?"
+    r"(^|[,;.!?\n，。；！？])\s*(?:请|先|也|暂时)*(?:不(?:要|用|必|需要|再)|无需|别)\s*(?:再|重新)?"
     r"(?:整理|梳理|总结|汇总|提取|润色|改写|去除|去掉|消除|去\s*ai)[^,;.!?\n，。；！？]*"
 )
 _SUPPLIED_TEXT_PURPOSES = {
@@ -181,9 +185,11 @@ def _supplied_text_purpose(request: str) -> str | None:
         return "personal perspective"
     if re.search(r"论文|学术", request) and re.search(r"润色|中式英语|chinglish|互译|翻成|翻译", request):
         return "academic editing"
-    if _MEETING_INPUT.search(request) and _MEETING_ACTION.search(request) and not _OTHER_MEETING_OUTPUT.search(request):
+    if ((_MEETING_INPUT.search(request) or _MEETING_RECORDING.search(request))
+            and _MEETING_ACTION.search(request) and not _OTHER_MEETING_OUTPUT.search(request)):
         return "meeting notes"
-    if ((_HUMANIZE.search(request) or (_PROSE_INPUT.search(request) and _PROSE_ACTION.search(request)))
+    if ((_HUMANIZE.search(request) or _DOCUMENT_EDIT.search(request)
+         or (_PROSE_INPUT.search(request) and _PROSE_ACTION.search(request)))
             and not re.search(r"翻译|考试|论文|简历|广告|营销|解释|讨论|科普|原理|什么意思|"
                               r"(?:不要|不用|无需|别)[^,。;]{0,12}(?:润色|改写)|介绍.{0,10}去除", request)):
         return "prose editing"
@@ -370,6 +376,7 @@ class SelectedCapability:
     readiness: str
     execution_mode: str
     risk_flags: tuple[str, ...]
+    score: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -384,6 +391,7 @@ class SelectedCapability:
             "readiness": self.readiness,
             "execution_mode": self.execution_mode,
             "risk_flags": list(self.risk_flags),
+            "score": self.score,
         }
 
 
@@ -415,16 +423,25 @@ class CapabilityPlan:
     include_pilot: bool = False
     rejected_total: int | None = None
     needs_clarification: bool = False
+    suggestions: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         rejected = [item.to_dict() for item in self.rejected]
+        selected = [item.to_dict() for item in self.selected]
+        ranks = {}
+        for row in selected:
+            kind = row["type"]
+            ranks[kind] = ranks.get(kind, 0) + 1
+            row["rank_in_type"] = ranks[kind]
         rejected_total = len(rejected) if self.rejected_total is None else self.rejected_total
         rejected_returned = len(rejected)
         return {
             "task_text": self.task_text,
             "agent": self.agent,
             "include_pilot": self.include_pilot,
-            "selected": [item.to_dict() for item in self.selected],
+            "selected": selected,
+            **({"ranking": "分组顺序为 workflow、expert、skill。同类按匹配分降序，同分按 ID 排序。分数仅用于排序。"}
+               if len(selected) > 1 else {}),
             "rejected": rejected,
             "rejected_summary": {
                 "total": rejected_total,
@@ -434,6 +451,8 @@ class CapabilityPlan:
                 "limit": MAX_REJECTED_CANDIDATES,
             },
             "missing": list(self.missing),
+            **({"suggestions": [{"type": kind, "id": key} for kind, key in self.suggestions]}
+               if self.suggestions else {}),
         }
 
 
@@ -521,7 +540,7 @@ def _named_operations(part: str, names, triggers):
             elif len(keys) == 1:
                 included.update(keys)
             else:
-                missing.append(("ambiguous" if keys else "unknown") + " capability: " + name)
+                missing.append((name, _KINDS.get(part[end-2:end]), bool(keys)))
             spans.append((start, end))
             joiner = re.match(r"[」』”’\"']?\s*(?:、|或|和|与|\bor\b|\band\b)\s*", part[end:])
             if not joiner:
@@ -530,6 +549,38 @@ def _named_operations(part: str, names, triggers):
     for start, end in reversed(spans):
         part = part[:start] + " " + part[end:]
     return part, included, excluded, missing
+
+
+def _suggest_names(requests, evaluations):
+    """Offer nearby eligible names for confirmation, never as execution targets."""
+    if not requests:
+        return ()
+    allowed = {(item.capability.type, unicodedata.normalize("NFKC", item.capability.id).lower()): item.capability
+               for item in evaluations if item.reason is None and item.capability.type in _SELECTION_LIMITS}
+    names, triggers = _name_index(tuple(allowed.values()))
+    for (name, _), keys in triggers.items():
+        names.setdefault(name, set()).update(keys)
+    scores = {}
+    for raw, kind, ambiguous in requests[:3]:
+        query = raw.removeprefix("@")
+        if len(query) < 2:
+            continue
+        for label, keys in names.items():
+            if len(label) < 2 or abs(len(label) - len(query)) > 3:
+                continue
+            short = len(query) == 2 and _CJK_SEQUENCE.fullmatch(query)
+            if short and (len(label) != 2 or label[0] != query[0]):
+                continue
+            ratio = SequenceMatcher(None, query, label).ratio()
+            if ratio < (1 if ambiguous else 0.5 if short else 0.75):
+                continue
+            for key in keys:
+                if raw.startswith("@") and label != key[1]:
+                    continue
+                if kind is None or key[0] == kind:
+                    identity = key[0], allowed[key].id
+                    scores[identity] = max(scores.get(identity, 0), ratio)
+    return tuple(sorted(scores, key=lambda k: (-scores[k], k))[:3])
 
 
 def resolve_task(
@@ -567,6 +618,7 @@ def resolve_task(
     names, triggers = _name_index(capabilities) if _SELECTOR.search(task_input) else ({}, {})
     excluded = set()
     unresolved = []
+    missing_selectors = []
     quoted_pattern = "|".join(re.escape(value) for value in quoted_references) or r"(?!)"
     reference_pattern = re.compile(
         rf"(?P<quoted>{quoted_pattern})|(?<![\w-])(?:"
@@ -576,7 +628,11 @@ def resolve_task(
         part = _NEGATED_TEXT_CLAUSE.sub(r"\1", part)
         part, references, denied, missing_names = _named_operations(part, names, triggers)
         excluded.update(denied)
-        unresolved.extend(missing_names)
+        if (re.fullmatch(r"@[a-z0-9_-]+", part) and part not in identifiers and part[1:] not in identifiers):
+            missing_names.append((part, None, False))
+        missing_selectors.extend(missing_names)
+        unresolved.extend(("ambiguous" if ambiguous else "unknown") + " capability: " + name
+                          for name, _, ambiguous in missing_names)
         named_only = bool(references or missing_names)
         for match in reference_pattern.finditer(part):
             if match.group('quoted') is not None:
@@ -590,8 +646,12 @@ def resolve_task(
         if named_only:
             task_contexts.append((part, set(), set(), references, None))
         else:
+            intent = _supplied_text_purpose(purpose)
+            if (intent == "meeting notes" and _MEETING_RECORDING.search(purpose)
+                    and not re.search(r"转写稿|转录稿|文字版|文字记录|逐字稿|已转写|已转录", purpose)):
+                unresolved.append("整理会议录音需要文字材料，请先提供转写稿或确认转写方式。")
             task_contexts.append((part, tokens, tokens | ({"小红书"} if "小红书" in purpose else set()),
-                                  references, _supplied_text_purpose(purpose)))
+                                  references, intent))
     context_tokens = set().union(*(context for _, _, context, _, _ in task_contexts))
     evaluations: list[_Evaluation] = []
     for capability in capabilities:
@@ -633,19 +693,22 @@ def resolve_task(
         )
         evaluations.append(_Evaluation(capability, score, evidence, reason, matched_purpose))
 
+    eligible_by_type = {kind: [] for kind in _SELECTION_LIMITS}
+    for item in evaluations:
+        if item.reason is None and item.score >= MIN_MATCH_SCORE and item.capability.type in eligible_by_type:
+            eligible_by_type[item.capability.type].append(item)
+    for group in eligible_by_type.values():
+        group.sort(key=_evaluation_sort_key)
+
+    # Drop redundant editors before allocating the expert slot. A named expert
+    # has no inferred purpose, and a skill below the limit cannot cover the edit.
+    if any(item.purpose == "prose editing" for item in eligible_by_type["skill"][:MAX_SKILLS]):
+        eligible_by_type["expert"] = [item for item in eligible_by_type["expert"]
+                                      if item.purpose != "prose editing"]
+
     selected_evaluations: list[_Evaluation] = []
     rejected: list[RejectedCandidate] = []
-    for capability_type in ("workflow", "expert", "skill"):
-        eligible = sorted(
-            (
-                item
-                for item in evaluations
-                if item.capability.type == capability_type
-                and item.reason is None
-                and item.score >= MIN_MATCH_SCORE
-            ),
-            key=_evaluation_sort_key,
-        )
+    for capability_type, eligible in eligible_by_type.items():
         limit = _SELECTION_LIMITS[capability_type]
         selected_evaluations.extend(eligible[:limit])
         for item in eligible[limit:]:
@@ -659,10 +722,6 @@ def resolve_task(
                 )
             )
 
-    # A direct editing method already covers the rewrite. Keep explicitly requested experts.
-    if any(item.purpose == "prose editing" and item.capability.type == "skill" for item in selected_evaluations):
-        selected_evaluations = [item for item in selected_evaluations
-                                if item.purpose != "prose editing" or item.capability.type != "expert"]
     selected_keys = {(item.capability.type, item.capability.id) for item in selected_evaluations}
     for item in evaluations:
         key = (item.capability.type, item.capability.id)
@@ -705,6 +764,7 @@ def resolve_task(
             readiness=item.capability.readiness,
             execution_mode=item.capability.execution_mode,
             risk_flags=tuple(item.capability.risk_flags),
+            score=item.score,
         )
         for item in selected_evaluations
     )
@@ -725,6 +785,7 @@ def resolve_task(
         missing=missing,
         rejected_total=rejected_total,
         needs_clarification=bool(unresolved),
+        suggestions=_suggest_names(missing_selectors, evaluations),
     )
 
 
@@ -1288,14 +1349,27 @@ def _task_parts(text: str) -> tuple[str, ...]:
     normalized = _normalize_task_text(text)
     # shortcut: explicit operation heads, extend with independent scope regressions.
     parts = re.split(
-        r"[,;.!?\n。！？；，]\s*(?=(?:然后|再|另请)(?:请|帮我)?(?:用|使用|调用|整理|总结|润色|改写|翻译))|"
+        r"[,;.!?\n。！？；，]\s*(?=(?:然后|请?再|另请|同时)(?:请|帮我)?(?:用|使用|调用|整理|总结|润色|改写|翻译|给|把|将))|"
         r"[,;.!?\n。！？；，]?\s*(?=(?:另外|顺便)(?:请|帮我|再)*"
         r"(?:用|使用|调用|把|将|查|看|发|做|整理|梳理|总结|润色|改写|翻译|给[^,。]{1,16}(?:发|写|回)))|"
         r"(?:\band\s+|[,;.!?\n]\s*)(?=(?:(?:please|just|then)\s+|be\s+sure\s+to\s+)*"
         r"(?:create|make|generate|prepare|build|write|handle|manage|book|buy|reserve|translate|review|check)\b)",
         normalized,
     )
-    return tuple(part.strip() for part in parts)
+    operations = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        # Keep shared negation and single-object edits intact. A bare conjunction
+        # only separates two independently recognizable requests.
+        pair = re.split(r"(?<!合)并且?(?=整理|润色)", part, maxsplit=1)
+        if (len(pair) == 2 and not _NEGATED_TEXT_CLAUSE.search(part)
+                and all(_supplied_text_purpose(clause) for clause in pair)):
+            operations.extend(pair)
+        else:
+            operations.append(part)
+    return tuple(operations)
 
 
 def _task_tokens(text: str) -> set[str]:

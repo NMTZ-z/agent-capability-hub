@@ -10,7 +10,7 @@ from .local_git_source import read_regular, relative_path
 from .maintainer_library import MaintainerLibrary
 from .registry.store import CapabilityStore
 from .review_choice_library import ReviewChoiceLibrary
-from .reviewed_library import ReviewedLibrary, _component
+from .reviewed_library import AdmissionBusy, ReviewedLibrary, _component
 
 
 def read_capability(root, capability_id, expected_type, agent=None, *, require_guidance=True, read_binding=None):
@@ -43,6 +43,8 @@ def read_capability(root, capability_id, expected_type, agent=None, *, require_g
         try:
             value = ReviewChoiceLibrary(root).read(capability_id, expected_type, require_guidance=require_guidance)
             capability = ReviewChoiceLibrary._capability(value)
+        except AdmissionBusy:
+            raise
         except (OSError, ValueError, KeyError, StopIteration):
             value = MaintainerLibrary(root).read(capability_id, expected_type)
             capability = MaintainerLibrary._capability(value)
@@ -84,7 +86,7 @@ def read_resource(root, capability_id, capability_type, read_binding, *, path=No
     if "catalog_source_metadata" in value:
         library = ReviewChoiceLibrary(root)
         item_id = ("skills/" if capability_type == "skill" else "experts/") + capability_id
-        with library._locked():
+        with library._locked(shared=True):
             job_id = binding["manifest_digest"]
             version_entry = library._version_entry(job_id, item_id)
             if (version_entry / "entry.json").exists():

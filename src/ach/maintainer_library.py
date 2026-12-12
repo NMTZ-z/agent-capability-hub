@@ -16,7 +16,7 @@ from .local_git_source import LocalGitSnapshot, inspect_files, read_regular, saf
 from .maintainer_results import digest, evaluate_selection, select_release, validate_release
 from .maintainer_declarations import is_declaration, entry_path, acquired_tree_oid
 from .package_intake import PackageInbox
-from .reviewed_library import ReviewedLibrary, _component, _json
+from .reviewed_library import AdmissionBusy, ReviewedLibrary, _component, _json
 from .registry.models import VerifiedMaintainerCapability
 from .remote_git_source import (SharedRemoteSnapshot, RemoteFetchError, acquisition_plan,
                                 FETCH_TIMEOUT_SECONDS, FETCH_LOW_SPEED_SECONDS, FETCH_LOW_SPEED_BYTES_PER_SECOND)
@@ -82,9 +82,9 @@ class MaintainerLibrary:
     def _safe(self, path):
         return self.inbox._safe(path)
 
-    def _locked(self):
+    def _locked(self, *, shared=False):
         # Share the admission lock with the independent-review path.
-        return ReviewedLibrary(self.root)._locked()
+        return ReviewedLibrary(self.root)._locked(shared=shared)
 
     def _read_json(self, path):
         path = self._safe(path)
@@ -588,7 +588,7 @@ class MaintainerLibrary:
             raise ValueError("only Skill and Expert supported")
         item_id = ("skills/" if capability_type == "skill" else "experts/") + _component(capability_id)
         # Lock across trust check and file read; a completed withdrawal blocks later reads.
-        with self._locked():
+        with self._locked(shared=True):
             metadata = self._read_json(self._entry(item_id) / "entry.json")
             _, manifest, selection = self._load(metadata["job_id"])
             if not selection["accepted"] or item_id not in selection["selected_ids"]:
@@ -641,6 +641,8 @@ class MaintainerLibrary:
         for kind in ([capability_type] if capability_type else ["skill", "expert"]):
             try:
                 value = self.read(capability_id, kind)
+            except AdmissionBusy:
+                raise
             except (OSError, ValueError, KeyError, StopIteration):
                 continue
             cards.append(self._card(value))
@@ -656,6 +658,8 @@ class MaintainerLibrary:
             for entry in sorted(parent.iterdir()):
                 try:
                     yield self.read(entry.name, kind)
+                except AdmissionBusy:
+                    raise
                 except (OSError, ValueError, KeyError, StopIteration):
                     continue
 

@@ -481,6 +481,41 @@ class ReviewChoiceQuerySnapshotTests(unittest.TestCase):
         self.assertTrue(self.service.withdraw(self.job_id)["withdrawn"])
         self.assertEqual(self.service.capabilities(), [])
 
+    def test_busy_writer_cannot_turn_a_verified_card_into_a_false_miss(self):
+        other = ReviewChoiceLibrary(self.root)
+        with self.service._locked():
+            with self.assertRaisesRegex(ValueError, "admission writer is active"):
+                other.card("fixture-0", "skill")
+        self.assertEqual(other.card("fixture-0", "skill")["id"], "fixture-0")
+
+    def test_overlapping_readers_do_not_drop_verified_cards_or_block_final_checks(self):
+        entered = threading.Event()
+        release = threading.Event()
+        verify = self.service._verify_complete
+
+        def hold_first_read(*args, **kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("test reader did not resume")
+            return verify(*args, **kwargs)
+
+        other = ReviewChoiceLibrary(self.root)
+        with patch.object(self.service, "_verify_complete", side_effect=hold_first_read):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                reader = pool.submit(self.service.read, "fixture-0", "skill")
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.assertEqual(len(other.search("")), len(self.ids))
+                    self.assertEqual(len(other.capabilities()), len(self.ids))
+                    self.assertEqual(other.read("fixture-0", "skill")["id"], "fixture-0")
+                    with self.assertRaisesRegex(ValueError, "admission writer is active"):
+                        self.service.withdraw(self.job_id)
+                finally:
+                    release.set()
+                self.assertEqual(reader.result(timeout=10)["id"], "fixture-0")
+        self.assertTrue(self.service.withdraw(self.job_id)["withdrawn"])
+        self.assertEqual(other.search(""), [])
+
     def test_same_instance_concurrent_queries_keep_contexts_separate(self):
         first_query_read = threading.Event()
         continue_first_query = threading.Event()
