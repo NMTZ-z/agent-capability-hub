@@ -105,6 +105,9 @@ class McpResolverBehaviorTests(unittest.TestCase):
         self.assertFalse(contract["identity"]["verified"])
         self.assertEqual(contract["authentication"]["http_server_authentication"], "not_provided")
         self.assertTrue(contract["recovery"]["client_owns_session"])
+        self.assertIn("discard", contract["recovery"]["expired_http_session"])
+        self.assertIn("404", contract["recovery"]["expired_http_session"])
+        self.assertIn("report_usage", contract["errors"]["do_not_retry_automatically"])
         self.assertEqual(contract["recovery"]["resume_policy"], "exact_session_id_only_for_legacy_protocols")
         self.assertEqual(contract["recovery"]["modern_protocol"], "no_protocol_level_sessions")
 
@@ -165,7 +168,14 @@ class McpResolverBehaviorTests(unittest.TestCase):
                 for name in ("inspect_skill", "get_expert_playbook", "get_workflow", "get_capability_card"):
                     with self.subTest(agent=agent, tool=name):
                         args = ("html", "skill") if name == "get_capability_card" else ("html",)
-                        result = server.tools[name](*args, agent=agent)
+                        if name == "get_capability_card":
+                            brief = server.tools[name](*args, agent=agent)
+                            self.assertNotIn("body", brief)
+                            self.assertNotIn("usage_feedback", brief)
+                            self.assertEqual(brief["next_call"]["arguments"].get("agent"), agent)
+                            result = server.tools[name](*args, agent=agent, detail="full")
+                        else:
+                            result = server.tools[name](*args, agent=agent)
                         identity = agent.strip().lower() if agent else None
                         self.assertEqual(result["agent"],
                             {"identity": identity, "runtime": runtime} if agent else None)
@@ -730,6 +740,7 @@ class McpResolverBehaviorTests(unittest.TestCase):
             self.assertTrue(withdrawn["ok"])
             self.assertEqual(withdrawn["status"], "withdrawn")
             self.assertEqual(card["catalog_status"], "suspended")
+            self.assertNotIn("next_call", card)
             self.assertTrue((root / "catalog" / "promotion-log.jsonl").is_file())
 
     def test_mcp_v2_server_name_is_supported(self) -> None:

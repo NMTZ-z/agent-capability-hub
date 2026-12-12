@@ -30,12 +30,13 @@
 
 ## 日常结果与详细证据
 
-搜索和任务解析默认使用 `detail="summary"`，原有客户端需要全部字段时显式传 `detail="full"`。匹配、权限检查和读取版本不随展示方式改变。
+搜索、目录卡和任务解析默认使用 `detail="summary"`。需要来源或审查依据时显式传 `detail="full"`。匹配、权限检查和读取版本不随展示方式改变。
 
 | 需要什么 | 怎么查 |
 |---|---|
 | 看几项可能合适的能力 | `search_capabilities(query="润色")`，按需调小 `limit` |
-| 核对某一项审查备注、来源或依赖 | 调用该搜索结果的 `next_call`，即按类型和 ID 查 `get_capability_card` |
+| 通过搜索结果看目录卡 | 按 `next_call` 调用 `get_capability_card`。可读取时，卡片的下一步附带类型和版本绑定 |
+| 核对某一项审查备注、来源或依赖 | `get_capability_card(capability_id="nuwa-skill", capability_type="skill", detail="full")` |
 | 根据原任务取得指导 | 调用 `resolve_task`，使用入选项的 `next_call` 分页读取并核对 `read_binding` |
 | 看原始任务、完整字段或更多淘汰理由 | `resolve_task(task_text=原始任务, detail="full")` 或 `ach resolve --detail full "原始任务"` |
 | 查看本机已接入的受管能力 | `get_maintainer_library_status()`。明细使用 `summary_only=false` 分页，后续页传上页的目录修订值 |
@@ -46,6 +47,16 @@
 
 `score` 是匹配分，`rank_in_type` 是同类型内的次序。跨类型按工作流、专家、技能展示，分数不能解释成成功概率。明确点名但没有命中时，`suggestions` 最多列出 3 个满足当前资格条件的近似名称。先向用户确认，这些建议不会产生读取指令。
 
+## 目录卡和原有客户端
+
+两种目录卡都不返回正文。默认卡片给出短说明、展示名、信任与可用的审查信息。按 `next_call` 请求正文时，原样传入 `read_binding`，每页核对版本，后续使用 `next_offset` 作为 `offset`，直到返回空值。若风险或依赖只显示了预览，下一步会先要求查看详细卡片。停用或没有指导的条目不给出正文读取指令。读取不能授权执行。
+
+从 rc18 升级时，读取完整说明、调用身份或反馈契约的脚本应显式请求详细卡片。`review` 和清单摘要等优先取外层字段，补充来源证据取 `source_metadata`。与外层相同的元数据不再重复。`catalog_source_metadata` 仅在同名字段存在不同值时保留差异。空的 `tags`、`domains`、`functions`、`triggers` 可省略，消费端可按空列表读取。标签与触发词相同时，受管卡片只保留 `triggers`。
+
+简版 `display_names` 合并上游展示名和经过核验的补名。详细模式分别查看 `source_metadata.display_names`、`supplemental_names` 和 `name_reference`。例如“女娲”技能的补名绑定到有相应标题和触发词的入口文件，文件内容变化后自动失效。不会把正文标题普遍加入索引。
+
 ## 本地检查目录
 
 用 `ach --root <数据目录> catalog-lint` 统计受管库中当前可核验的卡片。加 `--items` 输出逐条缺项。独立中文字段和说明中是否含汉字分别统计，触发词按结构化字段计数，展示名不包含职业名。这个命令不会下载、自动补写信息或运行能力。
+
+`status_counts` 分别统计就绪状态、依赖核验和声明状态，以及名称和触发词来源。`description_trigger_hints` 只列说明里明确标记的待复核短语，不据此写入结构化触发词或判定环境可运行。

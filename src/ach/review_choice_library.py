@@ -1306,11 +1306,11 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         purpose_fields.extend(f"profession.{key}" for key in ("en", "zh") if key in profession)
         display_names = []
         name_fields = []
-        for field in ("displayName", "display_name", "display_name_en"):
+        for field in ("displayName", "display_name", "display_name_zh", "display_name_en"):
             raw = values.get(field)
             localized = raw if isinstance(raw, dict) else {"": raw}
             for locale, name in localized.items():
-                if isinstance(name, str) and name and len(name) <= 128:
+                if isinstance(name, str) and name and len(name) <= 128 and name not in display_names:
                     display_names.append(name)
                     name_fields.append(f"{field}.{locale}" if locale else field)
         descriptions = []

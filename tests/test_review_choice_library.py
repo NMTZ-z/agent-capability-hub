@@ -205,6 +205,39 @@ class ReviewChoiceLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'repository'):
             build_review_choice_catalog(other_repository, acquired=[self.service.read('fixture-0', 'skill')])
 
+    def test_display_names_have_a_provenance_and_never_come_from_arbitrary_prose(self):
+        from ach.server.mcp_server import create_server
+        from tests.test_mcp_server import fake_mcp_modules
+        skill = self.repo / self.ids[0] / 'SKILL.md'
+        skill.write_text("---\ndisplay_name:\n  en: Test Helper\n  zh: 青芷\n"
+                         "display_name_zh: 青芷\ndescription: 不是名称：普通描述。\n---\n# 其他名字")
+        (self.repo / self.ids[1] / 'PLAYBOOK.md').write_text(
+            "---\ndisplay_name_zh: 云笺\ndescription: 处理输入。\n---\n# 其他名字")
+        sha = commit(self.repo)
+        self.catalog['source']['commit'] = sha
+        for item in self.catalog['items']:
+            item['review_version'] = sha
+        self.manifest = build_review_release(self.catalog, release_id='names', publisher='Fixture',
+                                             statement='Select after review')
+        self.configured(ids=self.ids[:2])
+        modules = dict(zip(("mcp", "mcp.server", "mcp.server.fastmcp"), fake_mcp_modules()))
+        with patch.dict(sys.modules, modules):
+            tools = create_server(self.root).tools
+        skill_card = tools["get_capability_card"]("fixture-0", "skill")
+        self.assertEqual(skill_card["display_names"], ["Test Helper", "青芷"])
+        self.assertEqual(tools["get_capability_card"]("fixture-1", "expert")["display_names"], ["云笺"])
+        self.assertEqual([r["id"] for r in tools["search_capabilities"]("云笺")["items"]], ["fixture-1"])
+        self.assertEqual(self.service.search("其他名字"), [])
+        digest = self.service.card("fixture-0", "skill")["source_metadata"]["purpose_evidence"]["source_blob_oid"]
+        extra = {"names": ["墨笺", "青芷"], "reference": "fixture"}
+        with patch.dict("ach.review_choice_library._SOURCE_NAMES", {digest: extra}, clear=True):
+            short = tools["search_capabilities"]("墨笺")["items"][0]
+            self.assertEqual(short["display_names"], ["Test Helper", "青芷", "墨笺"])
+            audit = tools["get_capability_card"]("fixture-0", "skill", detail="full")
+            self.assertEqual(audit["source_metadata"]["name_reference"], "fixture")
+            self.assertNotIn("墨笺", audit["source_metadata"]["display_names"])
+        self.assertEqual(self.service.search("墨笺"), [])
+
     def test_search_finds_display_names_without_losing_profession_or_indexing_body(self):
         (self.repo / self.ids[0] / 'SKILL.md').write_text(
             "---\ndisplay_name: 青岚笔记\ndescription: '整理文字。\n  触发词：「青岚」。'\n---\n# 仅正文")

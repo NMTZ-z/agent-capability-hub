@@ -8,24 +8,56 @@ import re
 from .review_catalog import validate_catalog
 
 
+def _trigger_hints(descriptions):
+    """Review candidates only. Never use a free-text list to grant an alias or permission."""
+    hints = []
+    label = r"(?:^|[。；\n.]|\s)触发词(?:包括但不限于)?\s*[:：]\s*([^。；\n]{1,512})(?=[。；\n]|$)"
+    for text in descriptions:
+        for group in re.findall(label, text):
+            if "：" in group or ":" in group:
+                continue
+            for part in re.split(r"[、，,]|(?<=」)\s*(?=「)", group):
+                value = part.strip(" .「」‘’“”\"'")
+                if 2 <= len(value) <= 40 and value not in hints:
+                    hints.append(value)
+    return hints[:24]
+
+
 def lint_review_choice_catalog(capabilities, *, items=False):
     """Report missing declarations on the verified read snapshot, without inferring readiness."""
     rows = []
     counts = Counter()
+    statuses = {key: Counter() for key in ("readiness", "dependency_readiness", "dependencies_status",
+                                           "triggers_status", "display_name_source", "trigger_source")}
     for cap in capabilities:
         meta = cap.source_metadata
+        hints = _trigger_hints(meta.get("purpose_descriptions", [cap.description]))
+        status = {
+            "readiness": cap.readiness,
+            "dependency_readiness": meta.get("dependency_readiness", "unverified"),
+            "dependencies_status": meta.get("dependencies_status", "unknown"),
+            "triggers_status": meta.get("triggers_status", "unknown"),
+            "display_name_source": "declared" if meta.get("display_names") else (
+                "supplemental" if meta.get("supplemental_names") else "missing"),
+            "trigger_source": "declared" if cap.tags else "description_only" if hints else "missing",
+        }
+        for key, value in status.items():
+            statuses[key][value] += 1
         checks = {
             "description_zh": "description_zh" in meta["purpose_evidence"]["fields"],
             "chinese_description": re.search(r"[\u3400-\u9fff]", cap.description),
             "display_name": meta.get("display_names"),
+            "usable_display_name": meta.get("display_names") or meta.get("supplemental_names"),
             "triggers": cap.tags,
             "chinese_triggers": any(re.search(r"[\u3400-\u9fff]", v) for v in cap.tags),
             "declared_version": meta.get("declared_version", "unknown") != "unknown",
         }
         missing = [name for name, present in checks.items() if not present]
         counts.update(missing)
-        rows.append({"id": cap.id, "type": cap.type, "missing": missing})
+        rows.append({"id": cap.id, "type": cap.type, "missing": missing, **status,
+                     **({"description_trigger_hints": hints} if hints else {})})
     return {"scope": "verified_review_choice_capabilities", "checked": len(rows),
+            "status_counts": {name: dict(counter) for name, counter in statuses.items()},
             "missing_counts": dict(counts), **({"items": rows} if items else {})}
 
 

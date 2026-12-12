@@ -280,14 +280,14 @@ def package_metadata(source: str) -> dict[str, object]:
         return {}
     values: dict[str, object] = {}
     for index in range(1, end):
-        localized = re.fullmatch(r"(profession|displayName):[ \t]*", lines[index])
+        localized = re.fullmatch(r"(profession|displayName|display_name):[ \t]*", lines[index])
         if localized:
             names = _localized_names(lines, index + 1, end)
             if names is not None:
                 values[localized[1]] = names
             continue
         match = re.fullmatch(
-            r"(description(?:_zh|_en)?|displayName|display_name(?:_en)?|triggers|dependencies|compatibility|version):[ \t]*(.*)",
+            r"(description(?:_zh|_en)?|displayName|display_name(?:_en|_zh)?|triggers|dependencies|compatibility|version):[ \t]*(.*)",
             lines[index],
         )
         if match is None:

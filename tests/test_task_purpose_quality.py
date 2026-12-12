@@ -19,6 +19,21 @@ from tests.test_review_catalog import minimal_catalog
 
 
 class TaskPurposeQualityTests(unittest.TestCase):
+    def test_lint_suggests_only_labeled_terms_without_promoting_them(self):
+        from dataclasses import replace
+        from ach.purpose_catalog import lint_review_choice_catalog
+        cap = next(c for c in self.library.capabilities() if c.id == "humanizer")
+        descriptions = ["改写提纲。触发词：「青芷」「改写」「青芷」。", "触发词：整理提纲、材料归纳.",
+                        "请勿使用触发词：错误名称。", "This sentence is not a trigger."]
+        cap = replace(cap, description=" ".join(descriptions),
+                      source_metadata={**cap.source_metadata, "purpose_descriptions": descriptions})
+        item, = lint_review_choice_catalog([cap], items=True)["items"]
+        self.assertEqual(item["description_trigger_hints"], ["青芷", "改写", "整理提纲", "材料归纳"])
+        self.assertEqual(item["trigger_source"], "description_only")
+        self.assertEqual(item["triggers_status"], "unknown")
+        self.assertIn("triggers", item["missing"])
+        self.assertFalse(cap.tags)
+
     def test_catalog_lint_distinguishes_missing_fields_from_chinese_text(self):
         import io
         import json
@@ -42,6 +57,15 @@ class TaskPurposeQualityTests(unittest.TestCase):
         self.assertIn("description_zh", cards["panshi-customer-visit-agent"])
         self.assertNotIn("chinese_description", cards["panshi-customer-visit-agent"])
         self.assertIn("display_name", cards["ai-meeting-notes"])
+        self.assertEqual(report["status_counts"], overview["status_counts"])
+        for field, status in (("readiness", "unknown"), ("dependency_readiness", "unverified"),
+                              ("triggers_status", "unknown")):
+            self.assertGreater(overview["status_counts"][field][status], 0)
+            self.assertEqual(sum(overview["status_counts"][field].values()), overview["checked"])
+        row = next(i for i in report["items"] if i["id"] == "humanizer")
+        self.assertEqual(row["dependency_readiness"], "unverified")
+        self.assertEqual(row["readiness"], "unknown")
+        self.assertIn("usable_display_name", row["missing"])
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="ach-task-purpose-", dir="/private/tmp")
@@ -227,10 +251,42 @@ Write explanatory product copy.
         self.assertFalse(results["execution_authorized"])
         self.assertIn("AI 写作痕迹", summary["description"])
         step = summary["next_call"]
-        full = tools[step["tool"]](**step["arguments"])
+        import json
+        card = tools[step["tool"]](**step["arguments"])
+        self.assertLess(len(json.dumps(card, ensure_ascii=False)), 1000)
+        self.assertNotIn("body", card)
+        self.assertFalse(card["execution_authorized"])
+        self.assertEqual(card["review_status"], summary["review_status"])
+        for key in ("tags", "domains", "functions", "triggers", "source_metadata", "catalog_source_metadata"):
+            self.assertNotIn(key, card)
+        read = card["next_call"]
+        self.assertEqual(read["tool"], "read_capability_resource")
+        page = tools[read["tool"]](**read["arguments"])
+        self.assertEqual(page["id"], card["id"])
+        self.assertFalse(page["execution_authorized"])
+        self.assertIn("Synthetic humanizer", page["body"])
+        full = tools[step["tool"]](**step["arguments"], detail="full")
         self.assertEqual(full["readiness"], "unknown")
         self.assertEqual(full["review"]["primary_conclusion"], summary["review_status"])
         self.assertEqual(len(full["source_metadata"]["purpose_evidence"]["source_blob_oid"]), 40)
+        self.assertEqual(read["arguments"]["read_binding"]["manifest_digest"], full["manifest_digest"])
+        audited = tools["search_capabilities"]("humanizer", detail="full")
+        self.assertEqual(next(i for i in audited["items"] if i["id"] == "humanizer"), full)
+        self.assertNotIn("body", full)
+        self.assertNotIn("catalog_source_metadata", full)
+        for key in ("review", "manifest_digest", "result_digest", "purpose_descriptions", "scope_note"):
+            self.assertNotIn(key, full["source_metadata"])
+        for key in ("tags", "domains", "functions", "triggers"):
+            self.assertNotIn(key, full)
+        original = self.library.card("humanizer", "skill")
+        self.assertIn("review", original["source_metadata"])
+        self.assertIn("catalog_source_metadata", original)
+        self.assertEqual(original["review"], full["review"])
+        typed = tools["inspect_skill"]("humanizer")
+        self.assertNotIn("catalog_source_metadata", typed)
+        self.assertEqual(typed["source_metadata"]["purpose_evidence"], full["source_metadata"]["purpose_evidence"])
+        self.assertEqual(typed["body"], self.library.read("humanizer", "skill")["body"])
+        self.assertEqual(typed["usage_feedback"]["report_arguments"]["read_binding"], read["arguments"]["read_binding"])
 
     def test_search_and_resolution_share_the_prose_purpose(self):
         for query in ("润色", "去除 AI 味", "稿子去掉机器味"):

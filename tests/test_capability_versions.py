@@ -205,10 +205,13 @@ class CapabilityVersionTests(unittest.TestCase):
         with patch.dict(sys.modules, dict(zip(("mcp", "mcp.server", "mcp.server.fastmcp"), modules))):
             server = create_server(self.root)
         card = server.tools["get_capability_card"](self.capability_id, "skill")
-        self.assertEqual(card["manifest_digest"], update["update_id"])
+        self.assertEqual(card["next_call"]["arguments"]["read_binding"]["manifest_digest"], update["update_id"])
+        self.assertEqual(card["review_status"], "unreviewed")
+        audit = server.tools["get_capability_card"](self.capability_id, "skill", detail="full")
+        self.assertEqual(audit["manifest_digest"], update["update_id"])
         self.assertEqual(card["trust_level"], "user_selected_unreviewed")
         untyped_card = server.tools["get_capability_card"](self.capability_id)
-        self.assertEqual(untyped_card["manifest_digest"], update["update_id"])
+        self.assertEqual(untyped_card, card)
 
         shutil.rmtree(formal)
         formal_expert = self.root / "library" / "experts" / self.capability_id

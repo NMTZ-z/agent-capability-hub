@@ -1,4 +1,4 @@
-"""Compact read views. Full catalog and plan records stay unchanged."""
+"""Project catalog records for transport, without changing internal trust evidence."""
 from __future__ import annotations
 
 import re
@@ -33,13 +33,59 @@ def _bound_lists(item: dict) -> None:
             item[key] = [v for v in values[:3] if len(v) <= 80]
 
 
+def audit_record(row: dict) -> dict:
+    """Keep the top-level evidence and just the additional metadata on the wire."""
+    result = dict(row)
+    for key in ("tags", "domains", "functions", "triggers"):
+        if result.get(key) == []:
+            result.pop(key)
+    if "manifest_digest" in result:
+        for alias, original in (("source_id", "manifest_digest"), ("purpose_name", "name"),
+                                ("tags", "triggers")):
+            if alias in result and result[alias] == result.get(original):
+                result.pop(alias)
+    # Do not promote source claims into top-level review or permission fields.
+    meta = dict(result.get("source_metadata", {}))
+    catalog = result.pop("catalog_source_metadata", {})
+    conflicts = {}
+    for key, value in catalog.items():
+        if key in meta and meta[key] != value:
+            conflicts[key] = value
+        else:
+            meta[key] = value
+    if conflicts:
+        result["catalog_source_metadata"] = conflicts
+    for key in ("manifest_digest", "result_digest", "review", "scope_note", "filesystem_verified",
+                "dependency_readiness", "trust_basis", "source_tree_oid", "declared_version",
+                "purpose_role_context", "version_review_status", "old_review_inherited"):
+        if key in result and meta.get(key) == result[key]:
+            meta.pop(key, None)
+    texts = meta.get("purpose_descriptions")
+    if (isinstance(texts, list) and all(isinstance(text, str) for text in texts)
+            and " ".join(texts) == result.get("description")):
+        meta.pop("purpose_descriptions")
+    for key in ("display_names", "display_name_fields", "supplemental_names", "purpose_role_context"):
+        if meta.get(key) == []:
+            meta.pop(key)
+    evidence = meta.get("purpose_evidence")
+    if (isinstance(evidence, dict) and meta.get("source_commit")
+            and evidence.get("source_commit") == meta["source_commit"]):
+        meta["purpose_evidence"] = {k: v for k, v in evidence.items() if k != "source_commit"}
+    if "source_metadata" in result or meta:
+        result["source_metadata"] = meta
+    return result
+
+
 def search_summary(row: dict) -> dict:
     item = {key: row[key] for key in ("id", "type", "name", "trust_level", "catalog_status")}
     metadata = row.get("source_metadata", {})
+    names = []
     for field in ("display_names", "supplemental_names"):
-        names = metadata.get(field)
-        if isinstance(names, list) and names and all(isinstance(v, str) for v in names):
-            item[field] = list(dict.fromkeys(names))
+        values = metadata.get(field)
+        if isinstance(values, list):
+            names.extend(v for v in values if isinstance(v, str) and v.strip())
+    if names:
+        item["display_names"] = list(dict.fromkeys(names))
     item["description"] = _one_sentence(row)
     for field in ("risk_flags", "dependencies", "readiness", "dependency_readiness"):
         if row.get(field) and (row[field] not in ("unknown", "unverified")
@@ -53,6 +99,35 @@ def search_summary(row: dict) -> dict:
     item["next_call"] = {"tool": "get_capability_card", "arguments": {
         "capability_id": row["id"], "capability_type": row["type"]}}
     _bound_lists(item)
+    return item
+
+
+def card_summary(row: dict, agent: str | None = None) -> dict:
+    """Give a version-bound read step only when a primary guide is available."""
+    item = search_summary(row)
+    item["execution_authorized"] = False
+    if row.get("version_review_status"):
+        item["review_status"] = row["version_review_status"]
+    unavailable = row.get("guidance_available") is False or row.get("guide_available") is False
+    if unavailable or row["catalog_status"] != "enabled" or row["trust_level"] == "blocked":
+        item.pop("next_call")
+        if unavailable:
+            item["guidance_available"] = False
+        return item
+    arguments = item["next_call"]["arguments"]
+    if agent is not None:
+        arguments["agent"] = agent
+    if {"dependencies", "risk_flags"}.intersection(item.get("detail_required", {})):
+        arguments["detail"] = "full"
+        return item
+    binding = {"type": row["type"], "id": row["id"], "version": row["version"]}
+    if "manifest_digest" in row:
+        binding["manifest_digest"] = row["manifest_digest"]
+        if row["source_metadata"]["admission_kind"] == "maintainer_release_v1":
+            binding["release_id"] = row["release_id"]
+            binding.pop("version")
+    item["next_call"] = {"tool": "read_capability_resource",
+                         "arguments": {**arguments, "read_binding": binding}}
     return item
 
 

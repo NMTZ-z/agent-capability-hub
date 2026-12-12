@@ -16,6 +16,37 @@ from tests.test_mcp_server import fake_mcp_modules, write_formal_asset
 
 
 class ResponseDetailTests(unittest.TestCase):
+    def test_card_reads_preserve_legacy_release_and_refuse_unavailable_guidance(self):
+        from ach.response_views import card_summary
+        row = dict(id="legacy", type="skill", name="legacy", catalog_status="enabled",
+                   trust_level="reviewed", version="catalog-version", release_id="release",
+                   manifest_digest="a"*64, source_metadata={"admission_kind": "maintainer_release_v1"})
+        args = card_summary(row)["next_call"]["arguments"]
+        self.assertEqual(args["read_binding"], {"id": "legacy", "type": "skill", "release_id": "release",
+                                                "manifest_digest": "a"*64})
+        self.assertNotIn("next_call", card_summary({**row, "guidance_available": False}))
+        self.assertNotIn("next_call", card_summary({**row, "trust_level": "blocked"}))
+
+    def test_compact_mcp_card_matches_audit_without_duplicating_evidence(self):
+        from ach.response_views import audit_record
+        original = {"description": "One. Two.", "triggers": ["launch"], "tags": ["launch"],
+                    "manifest_digest": "ab", "source_id": "ab", "dependencies": ["python"],
+                    "review": {"primary_conclusion": "specific_issues"},
+                    "source_metadata": {"manifest_digest": "ab", "purpose_descriptions": ["One.", "Two."],
+                                        "review": {"primary_conclusion": "specific_issues"}, "extra": "keep"},
+                    "catalog_source_metadata": {"extra": "keep", "other": "also keep"}}
+        item = audit_record(original)
+        self.assertEqual(item["source_metadata"], {"extra": "keep", "other": "also keep"})
+        self.assertNotIn("catalog_source_metadata", item)
+        self.assertNotIn("source_id", item)
+        self.assertEqual(item["dependencies"], ["python"])
+        self.assertEqual(item["triggers"], ["launch"])
+        distinct = {**original, "catalog_source_metadata": {"extra": "different"}}
+        projected = audit_record(distinct)
+        self.assertEqual(projected["catalog_source_metadata"], {"extra": "different"})
+        self.assertEqual(projected["source_metadata"]["extra"], "keep")
+        self.assertIn("review", original["source_metadata"])
+
     @unittest.skipUnless(importlib.util.find_spec("mcp"), "optional MCP SDK not installed")
     def test_wire_text_and_structured_discovery_are_equivalent_without_pretty_printing(self):
         from mcp.shared.memory import create_connected_server_and_client_session
@@ -23,18 +54,25 @@ class ResponseDetailTests(unittest.TestCase):
         async def exercise():
             async with create_connected_server_and_client_session(create_server(self.root)) as session:
                 for name, args in (("search_capabilities", {"query": "html"}),
+                                   ("get_capability_card", {"capability_id": "brief", "capability_type": "skill"}),
                                    ("resolve_task", {"task_text": "Generate HTML landing pages."})):
                     with self.subTest(tool=name):
                         result = await session.call_tool(name, args)
                         self.assertFalse(result.isError)
                         text, = result.content
                         data = result.structuredContent
-                        self.assertTrue(data.get("items") or data.get("selected"))
+                        if name == "get_capability_card":
+                            self.assertEqual(data["id"], "brief")
+                            self.assertEqual(data["next_call"]["tool"], "read_capability_resource")
+                        else:
+                            self.assertTrue(data.get("items") or data.get("selected"))
                         self.assertEqual(json.loads(text.text), data)
                         self.assertEqual(text.text, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
                         full = await session.call_tool(name, {**args, "detail": "full"})
                         self.assertFalse(full.isError)
                         self.assertEqual(json.loads(full.content[0].text), full.structuredContent)
+                        self.assertEqual(full.content[0].text, json.dumps(
+                            full.structuredContent, ensure_ascii=False, separators=(",", ":")))
         asyncio.run(exercise())
 
     def test_long_task_is_matched_whole_but_not_echoed_whole_in_summary(self):
@@ -90,7 +128,17 @@ class ResponseDetailTests(unittest.TestCase):
         self.assertEqual(card["readiness"], "ready")
         step = card["next_call"]
         self.assertEqual(step["tool"], "get_capability_card")
-        detail = self.tools[step["tool"]](**step["arguments"])
+        short = self.tools[step["tool"]](**step["arguments"])
+        self.assertEqual(short["description"], card["description"])
+        self.assertNotIn("body", short)
+        self.assertNotIn("source_metadata", short)
+        self.assertLess(len(json.dumps(short)), 1000)
+        step2 = short["next_call"]
+        self.assertEqual(step2["tool"], "read_capability_resource")
+        self.assertEqual(self.tools[step2["tool"]](**step2["arguments"])["id"], card["id"])
+        detail = self.tools[step["tool"]](**step["arguments"], detail="full")
+        with self.assertRaises(ValueError):
+            self.tools[step["tool"]](**step["arguments"], detail="wrong")
         self.assertIn("Extra detail.", detail["description"])
         self.assertEqual(detail["id"], card["id"])
         self.assertIn("source_metadata", search("html", detail="full")["items"][0])
@@ -112,7 +160,11 @@ class ResponseDetailTests(unittest.TestCase):
         for row in (summary, selected):
             self.assertLess(len(json.dumps(row)), 3000)
             self.assertEqual(row["detail_required"]["dependencies"], len(dependencies))
-        full = tools["get_capability_card"]("brief", "skill")
+        card = tools["get_capability_card"]("brief", "skill")
+        self.assertEqual(card["detail_required"]["dependencies"], len(dependencies))
+        self.assertNotIn("review_status", card)
+        self.assertEqual(card["next_call"]["arguments"]["detail"], "full")
+        full = tools["get_capability_card"]("brief", "skill", detail="full")
         self.assertEqual(full["dependencies"], dependencies)
         self.assertEqual(tools["resolve_task"]("@brief", detail="full")["selected"][0]["dependencies"],
                          dependencies)

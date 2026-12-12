@@ -26,7 +26,7 @@ from ..governance import (
 from ..installer import InstallError
 from ..package_review import review_response_contract
 from ..planning import resolve_task_response
-from ..response_views import Detail, check_detail, search_summary
+from ..response_views import Detail, audit_record, card_summary, check_detail, search_summary
 from ..registry.indexer import index_repository
 from ..registry.store import AmbiguousCapabilityError, CapabilityStore
 from ..reviewed_library import AdmissionBusy, ReviewedLibrary
@@ -180,7 +180,8 @@ def _capability_read_contract() -> dict[str, Any]:
         "first_run": {"next_tool": "get_first_run_status", "guide_field": "onboarding_guide",
                       "source_inventory_tool": "list_source_packages", "acquisition_start_tool": "start_maintainer_acquisition",
                       "recommended_ten_is_total_capacity": False},
-        "response_changes": {"search_capabilities": "summary items by default; next_call gets one card; detail=full returns legacy fields",
+        "response_changes": {"search_capabilities": "short items by default, detail=full for deduplicated evidence",
+                             "get_capability_card": "summary by default with a version-bound read when available, detail=full for audit metadata",
                              "resolve_task": "summary by default; detail=full for rejection evidence; scores rank within each type",
                              "get_maintainer_library_status": "verified summary by default; request bounded pages with summary_only=false",
                              "resume_maintainer_release": "review-choice jobs are scheduled in the background with the same recovery checks as start_maintainer_acquisition"},
@@ -233,6 +234,10 @@ def _capability_read_contract() -> dict[str, Any]:
         },
         "recovery": {
             "client_owns_session": True,
+            "expired_http_session": (
+                "On a session 404 or closed standalone SSE stream, discard the cached connector and "
+                "initialize a fresh session. Rediscover tools and repeat only the required idempotent read."
+            ),
             "ach_persists_or_resumes_client_session": False,
             "resume_policy": "exact_session_id_only_for_legacy_protocols",
             "modern_protocol": "no_protocol_level_sessions",
@@ -327,20 +332,19 @@ def create_server(
         return call
 
     def discovery(function):
-        run = off_loop(function)
-
-        @wraps(function)
-        async def call(*args, **kwargs):
-            result = await run(*args, **kwargs)
-            if kwargs.get("detail") == "full":
-                return result
+        def encode(*args, **kwargs):
+            result = function(*args, **kwargs)
             # Keep the SDK's output schema and both client representations.
             # The default indented text copy alone adds several KB per page.
-            from mcp.types import CallToolResult, TextContent
+            try:
+                from mcp.types import CallToolResult, TextContent
+            except ImportError:
+                from mcp_types import CallToolResult, TextContent
             text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
             return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent=result)
 
-        return call
+        # Keep JSON encoding for large audits in the same worker as the lookup.
+        return wraps(function)(off_loop(encode))
 
     offload_write = partial(off_loop, limiter=write_slot)
 
@@ -400,7 +404,7 @@ def create_server(
     ) -> dict[str, Any]:
         """按关键词或能力名称检索。整句任务请直接使用 resolve_task。
 
-        默认返回短卡片，next_call 查看单项详情。需要原始字段时传 detail="full"。
+        默认返回短卡片，next_call 查看单项目录卡。核对来源与审查证据时传 detail="full"。
         Results are for discovery only. Check requirements and permissions before use.
         """
         check_detail(detail)
@@ -437,15 +441,10 @@ def create_server(
                     "execution_authorized": False,
                     "hint": ("摘要省略未知状态。detail_required 表示仅显示部分信息，使用前请查详情核对依赖和审查备注。" if results else
                              "没有找到匹配项；可以尝试更短的关键词或使用 resolve_task 描述任务。")}
-        return {"items": results, "returned": len(results),
+        return {"items": [audit_record(row) for row in results], "returned": len(results),
                 "hint": None if results else "没有找到匹配项；可以尝试更短的关键词或使用 resolve_task 描述任务。"}
 
-    @server.tool(**read_only_tool_options)
-    @off_loop
-    def get_capability_card(
-        capability_id: str, capability_type: str | None = None, agent: str | None = None,
-    ) -> dict[str, Any]:
-        """Return a body-free catalog card without implying trust or executability."""
+    def lookup_card(capability_id, capability_type, agent):
         with CapabilityStore(root / "registry" / "capabilities.db") as store:
             result = store.get(capability_id, capability_type)
         active_items = review_library._active_state()["items"]
@@ -470,6 +469,21 @@ def create_server(
         return {**result.to_catalog_dict(), **capability_read_metadata(result, agent)}
 
     @server.tool(**read_only_tool_options)
+    @discovery
+    def get_capability_card(
+        capability_id: str, capability_type: str | None = None, agent: str | None = None,
+        detail: Detail = "summary",
+    ) -> dict[str, Any]:
+        """无正文目录卡。默认短卡片。核对完整来源、依赖或审查时用 detail="full"。
+
+        Follow next_call with the supplied binding. Read pages until next_offset is null.
+        Reading does not grant execution permission or record use.
+        """
+        check_detail(detail)
+        row = lookup_card(capability_id, capability_type, agent)
+        return card_summary(row, agent) if detail == "summary" else audit_record(row)
+
+    @server.tool(**read_only_tool_options)
     @off_loop
     def get_usage_metrics(
         capability_id: str | None = None,
@@ -490,19 +504,19 @@ def create_server(
     @off_loop
     def get_workflow(workflow_id: str, agent: str | None = None) -> dict[str, Any]:
         """Return a complete Workflow body and its metadata."""
-        return _get_typed(root, workflow_id, "workflow", agent)
+        return audit_record(_get_typed(root, workflow_id, "workflow", agent))
 
     @server.tool(**read_only_tool_options)
     @off_loop
     def get_expert_playbook(expert_id: str, agent: str | None = None) -> dict[str, Any]:
         """Return an Expert Playbook without changing the calling Agent's persona."""
-        return _get_typed(root, expert_id, "expert", agent)
+        return audit_record(_get_typed(root, expert_id, "expert", agent))
 
     @server.tool(**read_only_tool_options)
     @off_loop
     def inspect_skill(skill_id: str, agent: str | None = None) -> dict[str, Any]:
         """Return Skill source, permissions, compatibility, trust, and body metadata; pass the ID as skill_id."""
-        return _get_typed(root, skill_id, "skill", agent)
+        return audit_record(_get_typed(root, skill_id, "skill", agent))
 
     @server.tool(**read_only_tool_options)
     @off_loop
@@ -597,7 +611,8 @@ def create_server(
     @off_loop
     def get_functional_catalog(release_digest: str, offset: int = 0, limit: int = 50) -> dict[str, Any]:
         """Explicitly page source purpose metadata; missing declarations stay unknown, no downloads."""
-        return release_session.functional_catalog(release_digest, offset, limit)
+        page = release_session.functional_catalog(release_digest, offset, limit)
+        return {**page, "items": [audit_record(item) for item in page["items"]]}
 
     def get_maintainer_host_confirmation(ctx: Any = None) -> dict[str, Any]:
         """Read this session's declared form support; never authenticates a human."""
