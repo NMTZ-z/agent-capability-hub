@@ -2,9 +2,13 @@
 
 让不同 AI 助手共用同一份本地 Skill 和 Expert。助手接到任务时，能查找并取用合适的方法。
 
+**[v0.3.0 · 首个短期稳定版](https://github.com/NMTZ-z/agent-capability-hub/releases/tag/v0.3.0)**
+
+任务匹配在本机完成，无需另配模型或 API Key。接入对应能力后，可以直接说“帮我润色这段文稿，去掉 AI 味”，也可以点名“用女娲技能创建一个新的技能”。[查看常用说法和匹配规则](docs/task-matching.md)
+
 ## 1. 安装
 
-在 GitHub 下载本项目并打开解压后的目录。先准备 Python 3.12，再复制这一行：
+准备 Python 3.12 或更高版本，下载 [v0.3.0 源码 ZIP](https://github.com/NMTZ-z/agent-capability-hub/archive/refs/tags/v0.3.0.zip)。解压后，在包含 `pyproject.toml` 的目录中运行以下命令（macOS / Linux）。
 
 ```sh
 python3.12 -m venv .venv && .venv/bin/python -m pip install '.[mcp]'
@@ -83,3 +87,9 @@ mcp_servers:
 想接入更多能力时，对助手说“打开 ACH 首次设置”，并在确认界面选择 **全部启用**。ACH 会从 GitHub 获取固定版本的 WorkBuddy 公开归档。724 项都可选，已知有 1 项源内符号链接限制，其余 723 项曾成功接入。当前结果以进度和核验为准。也可以选择 **跳过**，以后再启用。客户端没有确认界面时，按[首次设置](docs/first-use.md)由你在终端执行一条命令。
 
 ACH 将已取得的能力供助手检索和读取。运行外部脚本、安装依赖或使用账户需要各自的授权。框架采用 [MIT](LICENSE)，WorkBuddy 权利与署名见[第三方声明](THIRD-PARTY-NOTICES.md)。
+
+## 4. 从预发布版升级
+
+保留原来的数据目录和备份。在新目录安装稳定版，更新客户端使用的 Python 路径，沿用原有的 `--root`。重连并刷新工具列表，调用 `get_capability_read_contract` 确认 `server_version` 为 `0.3.0`。共用服务的升级和重连步骤见[共享服务](docs/shared-daemon.md)。
+
+`search_capabilities`、`get_capability_card` 和 `resolve_task` 默认返回摘要。要查看来源、审查依据或详细匹配理由，传入 `detail="full"`。原有脚本请留意[字段变化和分页读取方式](docs/task-matching.md#目录卡和原有客户端)。
