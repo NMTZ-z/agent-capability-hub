@@ -24,6 +24,12 @@ def _string_list(value: Any, field_name: str) -> list[str]:
     return list(value)
 
 
+def _search_field(value: Any) -> bool:
+    if isinstance(value, dict):
+        return value.keys() <= {"zh", "en"} and all(isinstance(v, str) for v in value.values())
+    return isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+
+
 def load_capability(
     asset_dir: Path,
     root: Path,
@@ -114,5 +120,11 @@ def load_capability(
         execution_mode=catalog["execution_mode"],
         risk_flags=catalog["risk_flags"],
         catalog_origin=catalog["catalog_origin"],
-        source_metadata=dict(raw.get("source_metadata", {})),
+        source_metadata={
+            **dict(raw.get("source_metadata", {})),
+            **{key: raw[key] for key in ("display_name", "displayName", "display_names", "display_name_zh",
+                                         "display_name_en", "purpose_name", "profession", "summary", "aliases",
+                                         "triggers", "description_zh", "description_en")
+               if key in raw and _search_field(raw[key])},
+        },
     )

@@ -39,38 +39,44 @@ def observe_path(path):
         value = path.lstat()
     except FileNotFoundError:
         return None
+    return _signature(value)
+
+
+def _signature(value):
     return (value.st_dev, value.st_ino, value.st_mode, value.st_nlink,
             value.st_size, value.st_mtime_ns, value.st_ctime_ns)
 
 
 def observe_tree(directory):
-    """Detect changes around one full verification, including restored mtime."""
-    directory = Path(directory)
-    root = observe_path(directory)
+    """Observe each directory entry once without following symlinks or rereading bodies."""
+    root = observe_path(Path(directory))
     observed = {"": root}
     if root is None:
         return observed
     if not stat.S_ISDIR(root[2]):
         raise ValueError("regular observation directory required")
 
-    def fail(error):
-        raise error
+    def scan(parent, prefix):
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                value = entry.stat(follow_symlinks=False)
+                relative = prefix + entry.name
+                observed[relative] = _signature(value)
+                if len(observed) > 100_000:
+                    raise ValueError("verification observation capacity exceeded")
+                if stat.S_ISDIR(value.st_mode):
+                    scan(entry.path, relative + "/")
 
-    for parent, directories, files in os.walk(directory, followlinks=False, onerror=fail):
-        for name in directories + files:
-            path = Path(parent) / name
-            value = observe_path(path)
-            if value is None:
-                raise ValueError("path disappeared during verification")
-            observed[path.relative_to(directory).as_posix()] = value
-            if len(observed) > 100_000:
-                raise ValueError("verification observation capacity exceeded")
+    scan(directory, "")
     return observed
+
+
+_CONTROL = re.compile(r"[\x00-\x1f]")
 
 
 def relative_path(value):
     if (not isinstance(value, str) or not value or "\\" in value
-            or any(ord(c) < 32 for c in value)
+            or _CONTROL.search(value)
             or any(p in {"", ".", ".."} for p in value.split("/")) or value.startswith("/")):
         raise ValueError("unsafe relative source path")
     return value

@@ -1,6 +1,7 @@
-include LICENSE LICENSE-STATUS.md THIRD-PARTY-NOTICES.md
+include LICENSE LICENSE-STATUS.md THIRD-PARTY-NOTICES.md CHANGELOG.md
 recursive-include deploy *.example
 recursive-include docs *.md
 recursive-include src/ach/resources/demo *.md *.toml
 recursive-include tests *.py
+include tests/benchmarks/*.json
 global-exclude *.py[cod] .DS_Store *.log

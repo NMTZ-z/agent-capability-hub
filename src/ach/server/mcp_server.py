@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 from functools import partial, wraps
 import inspect
 from importlib.resources import files as package_files
@@ -25,8 +26,10 @@ from ..governance import (
 )
 from ..installer import InstallError
 from ..package_review import review_response_contract
+from ..aliases import alias_page, load_aliases
+from ..semantic import LocalEmbeddingProvider, rank_search
 from ..planning import resolve_task_response
-from ..response_views import Detail, audit_record, card_summary, check_detail, search_summary
+from ..response_views import Detail, audit_record, card_summary, check_detail, discovery_fields, search_summary
 from ..registry.indexer import index_repository
 from ..registry.store import AmbiguousCapabilityError, CapabilityStore
 from ..reviewed_library import AdmissionBusy, ReviewedLibrary
@@ -176,7 +179,7 @@ def _capability_read_contract() -> dict[str, Any]:
             "inspect_agent",
             "resolve_task",
         ],
-        "other_read_tools": ["get_first_run_status", "get_usage_metrics", "get_package_import_contract", "get_package_review_request", "read_reviewed_capability", "get_recommended_profile", "get_recommended_review_queue", "list_source_packages", "get_maintainer_release_contract", "get_maintainer_library_contract", "get_maintainer_library_status", "get_maintainer_acquisition_progress", "get_source_update_status", "get_source_update_items", "get_capability_versions", "list_maintainer_releases", "get_maintainer_release_items", "get_functional_catalog", "get_maintainer_host_confirmation", "preview_maintainer_release", "preview_capability_version_change", "preview_first_run"],
+        "other_read_tools": ["list_capability_aliases", "get_first_run_status", "get_usage_metrics", "get_package_import_contract", "get_package_review_request", "read_reviewed_capability", "get_recommended_profile", "get_recommended_review_queue", "list_source_packages", "get_maintainer_release_contract", "get_maintainer_library_contract", "get_maintainer_library_status", "get_maintainer_acquisition_progress", "get_source_update_status", "get_source_update_items", "get_capability_versions", "list_maintainer_releases", "get_maintainer_release_items", "get_functional_catalog", "get_maintainer_host_confirmation", "preview_maintainer_release", "preview_capability_version_change", "preview_first_run"],
         "first_run": {"next_tool": "get_first_run_status", "guide_field": "onboarding_guide",
                       "source_inventory_tool": "list_source_packages", "acquisition_start_tool": "start_maintainer_acquisition",
                       "recommended_ten_is_total_capacity": False},
@@ -264,6 +267,7 @@ def create_server(
     maintainer_consent_handler=None,
     maintainer_release_paths=(),
     review_package_limits=None,
+    embedding_provider: LocalEmbeddingProvider | None = None,
 ) -> Any:
     """Create the optional MCP server without importing MCP at Registry import time."""
 
@@ -352,6 +356,7 @@ def create_server(
                                      run_sync=to_thread.run_sync)
     maintainer_library = MaintainerLibrary(root, consent_handler=maintainer_consent_handler)
     review_library = ReviewChoiceLibrary(root, consent_handler=maintainer_consent_handler, package_limits=review_package_limits)
+    review_library.prepare_discovery()
     source_updates = ReviewChoiceSourceUpdates(review_library)
     background_acquisitions: dict[str, threading.Thread] = {}
     background_failures: dict[str, dict[str, Any]] = {}
@@ -393,6 +398,12 @@ def create_server(
 
     @server.tool(**read_only_tool_options)
     @discovery
+    def list_capability_aliases(offset: int = 0, limit: int = 50) -> dict[str, Any]:
+        """只读分页查看本地自定义别名。用 ach alias 在本机管理，不授权执行。"""
+        return alias_page(root, offset, limit)
+
+    @server.tool(**read_only_tool_options)
+    @discovery
     def search_capabilities(
         query: str,
         types: list[str] | None = None,
@@ -402,51 +413,60 @@ def create_server(
         limit: int = 20,
         detail: Detail = "summary",
     ) -> dict[str, Any]:
-        """按关键词或能力名称检索。整句任务请直接使用 resolve_task。
+        """按关键词、显示名、别名或中英文用途检索。整句任务请直接使用 resolve_task。
 
         默认返回短卡片，next_call 查看单项目录卡。核对来源与审查证据时传 detail="full"。
         Results are for discovery only. Check requirements and permissions before use.
         """
         check_detail(detail)
-        with CapabilityStore(root / "registry" / "capabilities.db") as store:
-            indexed = [
-                item.to_catalog_dict() if detail == "summary" else item.to_dict()
-                for item in store.search(
-                    query,
-                    types=types,
-                    limit=limit,
-                    domains=domains,
-                    statuses=statuses,
-                    readiness=readiness,
-                )
-            ]
-        active_managed_ids = review_library._active_state()["items"]
-        indexed = [item for item in indexed if item["type"] not in {"skill", "expert"}
-                   or ("skills/" if item["type"] == "skill" else "experts/") + item["id"]
-                   not in active_managed_ids]
-        # Managed release entries are revalidated live, never body-cached in SQLite.
-        live_review = review_library.search(query, types=types, domains=domains, statuses=statuses, readiness=readiness, limit=limit)
-        live_maintainer = maintainer_library.search(query, types=types, domains=domains, statuses=statuses, readiness=readiness, limit=limit)
-        live_maintainer = [
-            item for item in live_maintainer
-            if item["type"] not in {"skill", "expert"}
-            or (("skills/" if item["type"] == "skill" else "experts/") + item["id"])
-            not in active_managed_ids
-        ]
-        live = live_review + live_maintainer
-        identities = {(x["id"], x["type"]) for x in indexed}
-        results = (indexed + [x for x in live if (x["id"], x["type"]) not in identities])[:limit]
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("search limit must be 1..100")
+        filters = dict(types=types, domains=domains, statuses=statuses, readiness=readiness)
+        aliases = load_aliases(root)
+        active = review_library._active_state()
+        active_keys = {("skill" if path.startswith("skills/") else "expert", path.split("/", 1)[1])
+                       for path in active["items"]}
+        with CapabilityStore(database_path) as store:
+            indexed = store.search_candidates(query, **filters)
+            review = [replace(row, literal=review_library._matches_query(row.card, row.card, query))
+                      for row in review_library.discovery_rows()
+                      if (not types or row.capability.type in types)
+                      and (not statuses or row.capability.catalog_status in statuses)
+                      and (not domains or set(domains).intersection(row.capability.domains))
+                      and (not readiness or row.capability.readiness in readiness)]
+            maintained = maintainer_library.search(query, **filters, _candidates=True)
+            if review_library._active_state() != active:
+                raise ValueError("active capability versions changed during search")
+            # Resolve identity before ranking. Stale indexed copies must never mask active versions.
+            pool = {}
+            for source in (indexed, review, maintained):
+                for row in source:
+                    key = row.capability.type, row.capability.id
+                    if key not in active_keys or source is review:
+                        pool.setdefault(key, row)
+            results = []
+            for row in rank_search(query, list(pool.values()), limit, aliases, embedding_provider):
+                if row.card is not None:
+                    results.append(copy.deepcopy(row.card))
+                else:
+                    cap = store.get(row.capability.id, row.capability.type, include_body=detail == "full")
+                    if cap is None:
+                        raise ValueError("catalog changed during search")
+                    results.append(cap.to_catalog_dict() if detail == "summary" else cap.to_dict())
+                item = results[-1]
+                view = search_summary(item) if detail == "summary" else audit_record(item)
+                results[-1] = {**view, **discovery_fields(item)}
         if detail == "summary":
-            return {"items": [search_summary(item) for item in results], "returned": len(results),
+            return {"items": results, "returned": len(results),
                     "execution_authorized": False,
                     "hint": ("摘要省略未知状态。detail_required 表示仅显示部分信息，使用前请查详情核对依赖和审查备注。" if results else
                              "没有找到匹配项；可以尝试更短的关键词或使用 resolve_task 描述任务。")}
-        return {"items": [audit_record(row) for row in results], "returned": len(results),
+        return {"items": results, "returned": len(results),
                 "hint": None if results else "没有找到匹配项；可以尝试更短的关键词或使用 resolve_task 描述任务。"}
 
     def lookup_card(capability_id, capability_type, agent):
         with CapabilityStore(root / "registry" / "capabilities.db") as store:
-            result = store.get(capability_id, capability_type)
+            result = store.get(capability_id, capability_type, include_body=False)
         active_items = review_library._active_state()["items"]
         if capability_type in {"skill", "expert"}:
             item_id = ("skills/" if capability_type == "skill" else "experts/") + capability_id
@@ -481,7 +501,7 @@ def create_server(
         """
         check_detail(detail)
         row = lookup_card(capability_id, capability_type, agent)
-        return card_summary(row, agent) if detail == "summary" else audit_record(row)
+        return card_summary(row, agent) if detail == "summary" else {**audit_record(row), **discovery_fields(row)}
 
     @server.tool(**read_only_tool_options)
     @off_loop
@@ -563,6 +583,8 @@ def create_server(
         return resolve_task_response(
             root,
             task_text,
+            embedding_provider=embedding_provider,
+            discovery=review_library,
             agent=agent,
             include_pilot=include_pilot,
             detail=detail,

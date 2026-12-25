@@ -17,7 +17,7 @@ def card(identifier, kind, description):
 class EnglishPurposePrecisionTests(unittest.TestCase):
     def setUp(self):
         self.cards = [
-            card("feedback-synthesis-analyst", "expert", "Expert in collecting, analyzing, and synthesizing user feedback from multiple channels to extract actionable product insights."),
+            card("feedback-synthesis-analyst", "expert", "Collect user feedback across app stores and help desks, analyze and synthesize recurring concerns for a product team."),
             card("brazil-company-query", "expert", "Analyze Brazilian company registry data."),
             card("exam-preparation-planner", "expert", "Prioritize a preparation plan for exams."),
             card("group-manager", "expert", "Group software team work into projects."),

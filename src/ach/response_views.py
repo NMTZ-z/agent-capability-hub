@@ -1,6 +1,9 @@
 """Project catalog records for transport, without changing internal trust evidence."""
 from __future__ import annotations
 
+from functools import lru_cache
+from importlib.resources import files
+import json
 import re
 from typing import Literal
 
@@ -76,6 +79,40 @@ def audit_record(row: dict) -> dict:
     return result
 
 
+@lru_cache(maxsize=1)
+def _builtin_source():
+    return json.loads(files("ach").joinpath("resources/review-catalog.json").read_bytes())["source"]
+
+
+def consumer_fields(row, *, managed=False):
+    """Reviewed describes a recorded review. A warning is retained and never grants execution."""
+    meta = row.get("source_metadata", {})
+    current = row.get("trust_level") == "reviewed" and row.get("catalog_status") == "enabled"
+    fields = {"capability_id": row["id"], "capability_type": row["type"],
+              "reviewed": current, "execution_authorized": False}
+    if managed and meta.get("admission_kind") in {"review_choice_v1", "review_choice_version_v1"}:
+        status = meta.get("review", {}).get("primary_conclusion")
+        fields["reviewed"] = bool(current and status and meta.get("review_version")
+                                  and meta["review_version"] == meta.get("source_commit")
+                                  and meta["admission_kind"] == "review_choice_v1")
+        fields["review_status"] = status if fields["reviewed"] else "unreviewed"
+        source = _builtin_source()
+        if meta.get("source_repository") == source["repository"] and meta.get("source_commit") == source["commit"]:
+            fields["suite"] = "WorkBuddy"
+    return fields
+
+
+def discovery_fields(row):
+    # Only the live managed card carries a top-level manifest digest.
+    fields = consumer_fields(row, managed="manifest_digest" in row)
+    if fields["reviewed"]:
+        step = card_summary(row).get("next_call", {})
+        binding = step.get("arguments", {}).get("read_binding")
+        if binding:
+            fields["read_binding"] = binding
+    return fields
+
+
 def search_summary(row: dict) -> dict:
     item = {key: row[key] for key in ("id", "type", "name", "trust_level", "catalog_status")}
     metadata = row.get("source_metadata", {})
@@ -84,6 +121,12 @@ def search_summary(row: dict) -> dict:
         values = metadata.get(field)
         if isinstance(values, list):
             names.extend(v for v in values if isinstance(v, str) and v.strip())
+    for field in ("display_name", "displayName", "display_name_zh", "display_name_en"):
+        value = metadata.get(field)
+        if isinstance(value, dict):
+            names.extend(v for k, v in value.items() if k in {"zh", "en"} and isinstance(v, str) and v.strip())
+        elif isinstance(value, str) and value.strip():
+            names.append(value)
     if names:
         item["display_names"] = list(dict.fromkeys(names))
     item["description"] = _one_sentence(row)

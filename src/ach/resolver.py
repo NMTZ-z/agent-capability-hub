@@ -3,12 +3,14 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, Iterable
 
 from .agent_identity import GENERIC_MCP, normalize_agent, runtime_agent
 from .registry.models import Capability, VerifiedMaintainerCapability
+from .aliases import normalize
+from .semantic import LocalEmbeddingProvider, document, generic_request, index_for
 
 
 MAX_WORKFLOWS = 1
@@ -134,11 +136,11 @@ _HUMANIZE = re.compile(
     rf"{_MACHINE_STYLE}[^，,。！？;]{{0,12}}(?:去掉|去除|消除|消掉|清理|删掉)|去\s*ai\s*化|"
     r"(?:别|不要|不想)(?:那么|太)?像\s*(?:ai|机器人|机器|人工智能)\s*写")
 _SOURCE_LABEL = re.compile(r"(?:(?:原文|材料)(?:如下)?|记录如下)\s*[:：]")
-_OTHER_MEETING_OUTPUT = re.compile(r"(?:整理|改写|做|写|生成)(?:成|为)?(?:一份|一篇)?(?:[周月季年]报|报告|简报|通知|邮件)")
+_OTHER_MEETING_OUTPUT = re.compile(r"(?:整理|改写|做|写|生成|总结)(?:成|为)?(?:一份|一篇|个)?\s*(?:[周月季年]报|报告|简报|通知|邮件|ppt|幻灯片|演示文稿)")
 _DEPLOY_TO = re.compile(r"部署[^,。;!?\n]{0,24}?(?:到|至)\s*([a-z][a-z0-9_-]{1,48})")
 _NEGATED_TEXT_CLAUSE = re.compile(
     r"(^|[,;.!?\n，。；！？])\s*(?:请|先|也|暂时)*(?:不(?:要|用|必|需要|再)|无需|别)\s*(?:再|重新)?"
-    r"(?:整理|梳理|总结|汇总|提取|润色|改写|去除|去掉|消除|去\s*ai)[^,;.!?\n，。；！？]*"
+    r"(?:整理|梳理|总结|汇总|提取|润色|改写|去除|去掉|消除|去\s*ai|翻译|审查|重构|调试|排查|发送|创建|分析)[^,;.!?\n，。；！？]*"
 )
 _SUPPLIED_TEXT_PURPOSES = {
     "personal perspective": re.compile(
@@ -247,9 +249,6 @@ _CONTEXT_ANCHORS: dict[str, tuple[frozenset[str], ...]] = {
     "idea-validator": _anchor_groups(
         ("创业",), ("点子",), ("想法", "验证"), ("用户", "需求"),
         ("最小", "实验"), ("价值", "假设"), ("问题", "价值"),
-    ),
-    "humanizer": _anchor_groups(
-        ("自然",), ("ai", "腔"), ("宣传", "腔"), ("人类",), ("润色",),
     ),
     "x-longform-post": _anchor_groups(
         ("x",), ("twitter",), ("线程",), ("创始人",), ("钩子",),
@@ -453,6 +452,8 @@ class CapabilityPlan:
             "missing": list(self.missing),
             **({"suggestions": [{"type": kind, "id": key} for kind, key in self.suggestions]}
                if self.suggestions else {}),
+            **({"did_you_mean": [{"type": kind, "id": key, "reason": "similar eligible name"}
+                                  for kind, key in self.suggestions]} if self.needs_clarification else {}),
         }
 
 
@@ -463,14 +464,31 @@ class _Evaluation:
     evidence: tuple[str, ...]
     reason: str | None = None
     purpose: str | None = None
+    operation: int = -1
 
 
 _SELECTOR = re.compile(
-    r"(?:(?P<negative>不要|不必|不需要|无需|禁止|(?<!特)别|不)\s*再?|^|(?<=[\s,;.!?。请先再也想我你]))"
-    r"(?:使用|调用|启用|选用|改用|用|让)\s*|(?P<negative_en>\b(?:don't|do not|never)\s+use\b)\s*"
+    r"(?:(?P<negative>不要|不必|不需要|无需|禁止|(?<!特)别|不)\s*再?|^|(?<=[\s,;.!?。请先再也想我你烦接后便]))"
+    r"(?:使用|调用|启用|选用|改用|用|让)\s*|(?P<negative_en>\b(?:don't|do not|never)\s+use\b)\s*|"
+    r"请(?!用|调用|使用|让|帮)(?=[\u3400-\u9fff]{2,12}专家)|"
+    r"^(?:please\s+)?use\s+(?=@)|"
+    r"(?<![\w-])(?:use|using|invoke|run)\s+(?:(?:the\s+)?"
+    r"(?=(?:(?!to\b)[\w@.-]+\s+){1,4}(?:tool|skill|workflow|expert)\b)|(?=[\w@.-]+\s+to\b))"
 )
-_NAME_END = re.compile(r"^[」』”’\"']?\s*(技能|专家)")
-_KINDS = {"技能": "skill", "专家": "expert"}
+_TYPE_WORD = r"(技能|专家|工具|插件|工作流|(?:skill|expert|tool|workflow)(?![a-z0-9_-]))"
+_NAME_END = re.compile(r"^[」』”’\"']?\s*" + _TYPE_WORD)
+_KINDS = {"技能": "skill", "专家": "expert", "工具": "skill", "插件": "skill", "工作流": "workflow",
+          "skill": "skill", "expert": "expert", "tool": "skill", "workflow": "workflow"}
+_UNKNOWN_AT = re.compile(r"(?<![\w@.-])@([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)")
+_DEFINITION = re.compile(
+    r"^(?:(?:我|我们|只|想|要|先|请问|请|了解|知道|问一下)*(?:什么是|什么叫)|"
+    r"what (?:does|do) [^,;.!?\n]{1,160}\bmean\b)"
+)
+_PASSIVE = re.compile(
+    r"^(?:请|帮我|这次|今天|暂时|先|please\s+)*(?:怎么|如何|解释|介绍一下|不要|不用|不需要|无需|别"
+    r"|(?:只是)?讨论|(?:我只?想)?了解.{1,32}(?:含义|意思)|.{0,10}《[^》]+》.{0,8}故事"
+    r"|(?:do not|don't|never)\s+(?!(?:use|handle|manage|book|buy|reserve)\b)|explain (?:what|how)\b)|讨论如何|无需执行|只是个例句|no action needed|还没决定"
+)
 _NameKey = tuple[str, str]
 
 
@@ -482,21 +500,22 @@ def _declared_aliases(capability: Capability) -> set[str]:
     return aliases
 
 
-def _name_index(capabilities: tuple[Capability, ...]):
+def _name_index(capabilities: tuple[Capability, ...], aliases=(), documents=None):
     names: dict[str, set[_NameKey]] = {}
     triggers: dict[tuple[str, str], set[_NameKey]] = {}
-    for item in capabilities:
+    for item, doc in zip(capabilities, documents if documents is not None else map(document, capabilities)):
         key = (item.type, unicodedata.normalize("NFKC", item.id).lower())
-        labels = [item.id, item.name]
+        labels = [item.id, *doc.names]
         for alias in _declared_aliases(item):
             triggers.setdefault((alias, item.type), set()).add(key)
-        for field in ("display_names", "supplemental_names", "purpose_role_context"):
-            values = item.source_metadata.get(field, ())
-            if isinstance(values, (tuple, list)):
-                labels.extend(values)
+        for phrase in doc.triggers:
+            if 1 < len(phrase) <= 64 and not phrase.startswith(_CONTEXT_TAG_PREFIX) and not generic_request(phrase):
+                triggers.setdefault((normalize(phrase), item.type), set()).add(key)
         for label in labels:
             if isinstance(label, str) and 0 < len(label) <= 128:
                 names.setdefault(unicodedata.normalize("NFKC", label).strip().lower(), set()).add(key)
+    for label, kind, identifier in aliases:
+        names.setdefault(label, set()).add((kind, identifier.lower()))
     return names, triggers
 
 
@@ -512,15 +531,17 @@ def _name_at(text: str, start: int, names, triggers):
             kind = _KINDS[typed[1]]
             keys = {key for key in keys or () if key[0] == kind} or triggers.get((name, kind))
             rest = rest[typed.end():]
-        elif rest and not re.match(r"[\s」』”’\"',;.!?。、]|帮我|帮忙|来|处理|创作|创建|整理|润色|或|和", rest):
+        elif rest and not re.match(r"[:\s」』”’\"',;.!?。、]|帮我|帮忙|为我|来|处理|创作|创建|生成|整理|润色|做|把|将|或|和", rest):
             continue
         if keys:
             exact = {key for key in keys if key[1] == name}
-            return name, exact or keys, stop - len(rest)
-    unknown = (re.match(r"(@[a-z0-9_-]+)", target)
-               or re.match(r"(?:不存在的)?([^\s,;.!?。]{1,40}?)[」』”’\"']?\s*(?:技能|专家)", target))
+            return name, exact or keys, stop - len(rest), _KINDS[typed[1]] if typed else None
+    unknown = (re.match(r"(@[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)", target)
+               or re.match(r"(?:不存在的)?([^,;.!?。]{1,64}?)[」』”’\"']?\s*(?:" + _TYPE_WORD +
+                           r"|(?=帮我|帮忙|为我|\bto\b))", target))
     if unknown:
-        return unknown[1], set(), stop - len(target) + unknown.end()
+        kind = _KINDS.get(unknown[2]) if unknown.lastindex == 2 else None
+        return unknown[1].strip(), set(), stop - len(target) + unknown.end(), kind
     return None
 
 
@@ -534,13 +555,13 @@ def _named_operations(part: str, names, triggers):
         negative = match["negative"] or match["negative_en"]
         start = match.end()
         while choice := _name_at(part, start, names, triggers):
-            name, keys, end = choice
+            name, keys, end, kind = choice
             if negative:
                 excluded.update(keys)
             elif len(keys) == 1:
                 included.update(keys)
-            else:
-                missing.append((name, _KINDS.get(part[end-2:end]), bool(keys)))
+            elif keys or not generic_request(name):
+                missing.append((name, kind, bool(keys)))
             spans.append((start, end))
             joiner = re.match(r"[」』”’\"']?\s*(?:、|或|和|与|\bor\b|\band\b)\s*", part[end:])
             if not joiner:
@@ -551,13 +572,13 @@ def _named_operations(part: str, names, triggers):
     return part, included, excluded, missing
 
 
-def _suggest_names(requests, evaluations):
+def _suggest_names(requests, evaluations, aliases):
     """Offer nearby eligible names for confirmation, never as execution targets."""
     if not requests:
         return ()
     allowed = {(item.capability.type, unicodedata.normalize("NFKC", item.capability.id).lower()): item.capability
                for item in evaluations if item.reason is None and item.capability.type in _SELECTION_LIMITS}
-    names, triggers = _name_index(tuple(allowed.values()))
+    names, triggers = _name_index(tuple(allowed.values()), (a for a in aliases if (a[1], a[2].lower()) in allowed))
     for (name, _), keys in triggers.items():
         names.setdefault(name, set()).update(keys)
     scores = {}
@@ -589,6 +610,8 @@ def resolve_task(
     agent: str | None = None,
     *,
     include_pilot: bool = False,
+    aliases: tuple[tuple[str, str, str], ...] = (),
+    embedding_provider: LocalEmbeddingProvider | None = None,
 ) -> CapabilityPlan:
     """Build a deterministic, explainable capability plan.
 
@@ -615,7 +638,19 @@ def resolve_task(
     identifier_pattern = "|".join(re.escape(value) for value in identifiers) or r"(?!)"
     literal_pattern = "|".join(re.escape(value) for value in identifiers if value.startswith('@')) or r"(?!)"
     task_input, quoted_references = _hide_task_material(normalized_task.lower(), capabilities)
-    names, triggers = _name_index(capabilities) if _SELECTOR.search(task_input) else ({}, {})
+    index = index_for(capabilities)
+    bare = task_input.rstrip(".。!? ").strip()
+    typed = re.fullmatch(r"(.{1,64}?)\s*" + _TYPE_WORD, bare)
+    label = normalize(typed[1] if typed else bare)
+    # A standalone declared name may omit “use”. Do not turn ordinary action words into selectors.
+    if (label not in _GENERIC_TASK_TOKENS and not generic_request(label)
+            and (any(a == label for a, _, _ in aliases)
+                 or any(label != normalize(capabilities[i].id) and label in map(normalize, index.documents[i].names)
+                        for i in index.names.get(label, ()))
+                 or (typed and label in index.names))):
+        task_input = "用 " + task_input
+    names, triggers = (_name_index(capabilities, aliases, index.documents)
+                       if _SELECTOR.search(task_input) else ({}, {}))
     excluded = set()
     unresolved = []
     missing_selectors = []
@@ -624,44 +659,68 @@ def resolve_task(
         rf"(?P<quoted>{quoted_pattern})|(?<![\w-])(?:"
         rf"(?P<literal>{literal_pattern})(?![\w-]|\.\w)|@(?P<id>{identifier_pattern})(?![\w-]|\.\w))")
     task_contexts = []
+    requested = set()
     for part in _task_parts(task_input):
         part = _NEGATED_TEXT_CLAUSE.sub(r"\1", part)
+        if _DEFINITION.search(part):
+            continue
         part, references, denied, missing_names = _named_operations(part, names, triggers)
         excluded.update(denied)
-        if (re.fullmatch(r"@[a-z0-9_-]+", part) and part not in identifiers and part[1:] not in identifiers):
-            missing_names.append((part, None, False))
+        for token in _UNKNOWN_AT.finditer(part):
+            if token[0] not in identifiers and token[1] not in identifiers:
+                missing_names.append((token[0], None, False))
         missing_selectors.extend(missing_names)
         unresolved.extend(("ambiguous" if ambiguous else "unknown") + " capability: " + name
                           for name, _, ambiguous in missing_names)
-        named_only = bool(references or missing_names)
+        named_only = bool(references or missing_names or part.startswith("@"))
         for match in reference_pattern.finditer(part):
             if match.group('quoted') is not None:
                 references.update(quoted_references[match.group('quoted')])
             else:
                 references.add((None, match.group('literal') or match.group('id')))
+        requested.update(references)
         purpose = reference_pattern.sub(' ', part)
         purpose = re.sub(r"(?:现成|现有|已经写好|已写好)的?会议(?:纪要|记录)(?=\s*(?:发给|发送|转发))",
                          " ", purpose)
+        if _PASSIVE.search(purpose) and not references and not (denied and re.search(r"[,。;]", purpose)):
+            continue
         tokens = _task_tokens(purpose)
         if named_only:
-            task_contexts.append((part, set(), set(), references, None))
+            task_contexts.append((part, set(), set(), references, None, {}, set(), False))
         else:
             intent = _supplied_text_purpose(purpose)
             if (intent == "meeting notes" and _MEETING_RECORDING.search(purpose)
                     and not re.search(r"转写稿|转录稿|文字版|文字记录|逐字稿|已转写|已转录", purpose)):
                 unresolved.append("整理会议录音需要文字材料，请先提供转写稿或确认转写方式。")
+            weak = generic_request(purpose)
+            matches, goals = index.match(purpose, None if weak else embedding_provider)
+            if (_FEEDBACK_ANALYSIS_MARKER not in tokens and "feedback analysis" in goals
+                    and not re.search(r"按[^,。]{1,12}主题[^,。]{0,6}(?:归类|分类|聚类)", purpose)):
+                goals.remove("feedback analysis")
             task_contexts.append((part, tokens, tokens | ({"小红书"} if "小红书" in purpose else set()),
-                                  references, intent))
-    context_tokens = set().union(*(context for _, _, context, _, _ in task_contexts))
+                                  references, intent, matches, goals, weak and not goals))
+    context_tokens = set().union(*(ctx[2] for ctx in task_contexts))
     evaluations: list[_Evaluation] = []
-    for capability in capabilities:
+    for pos, capability in enumerate(capabilities):
         identifier = unicodedata.normalize("NFKC", capability.id).lower()
         if (capability.type, identifier) in excluded:
             continue
         score, evidence, matched_context = 0, (), context_tokens
         matched_purpose = None
-        for part, tokens, context, references, purpose in task_contexts:
+        rejected_reason = None
+        operation = -1
+        for op, (part, tokens, context, references, purpose, hits, goals, generic) in enumerate(task_contexts):
             explicit = (None, identifier) in references or (capability.type, identifier) in references
+            if not explicit and not tokens:
+                continue
+            hit = hits.get(pos)
+            if (not explicit and not capability.tags and not any(index.documents[pos].descriptions)
+                    and not (hit and hit.exact)):
+                continue
+            if not explicit and generic:
+                if hit:
+                    rejected_reason = "generic_only"
+                continue
             # An explicit selector contributes tokens only to its referenced identity.
             candidate_tokens = tokens | ({identifier} | _tokenize(identifier) if explicit else set())
             candidate_context = context | candidate_tokens | ({"小红书"} if explicit and "小红书" in identifier else set())
@@ -673,38 +732,105 @@ def resolve_task(
                     rf"\b(?:use|using|via|with)\s+{re.escape(identifier)}\s*(?=$|[,;.!?])", part))
             scoped = (purpose is not None and not explicit and identifier not in tokens
                       and capability.source_metadata.get("admission_kind") in _SUPPLIED_TEXT_ADMISSION_KINDS)
-            if scoped and not matches_declared_purpose(capability.source_metadata, capability.description, purpose):
+            compatible = scoped and matches_declared_purpose(capability.source_metadata, capability.description, purpose)
+            if "academic translation" in goals and purpose == "academic editing":
+                compatible = "academic translation" in index.purposes[pos]
+            semantic = hit and (hit.intent in goals or hit.platform or (hit.external >= .84 and not goals))
+            declared = (hit and hit.exact and not implicit_id and not goals and not scoped
+                        and any(t not in _CONTEXT_WEAK_TOKENS for t in hit.evidence))
+            if not explicit and purpose and purpose.startswith("deploy to ") and not compatible and scoped:
+                rejected_reason = "intent_mismatch" if hit else None
+                continue
+            if (not explicit and hit and not (semantic or compatible or hit.exact or hit.evidence)
+                    and identifier not in tokens):
+                rejected_reason = "generic_only"
+                continue
+            if not explicit and scoped and not compatible and not semantic:
+                if hit and hit.evidence:
+                    rejected_reason = "intent_mismatch"
+                continue
+            # A verified purpose with no indexed overlap cannot win on body boilerplate.
+            if (not explicit and not hit and not compatible
+                    and capability.source_metadata.get("admission_kind") in _REVIEW_CHOICE_ADMISSION_KINDS
+                    and not {_FEEDBACK_ANALYSIS_MARKER, _AI_WRITING_PATTERN_MARKER}.intersection(tokens)
+                    and not any(phrase in part for phrase, _ in _TASK_PHRASE_ALIASES)):
                 continue
             candidate_score, candidate_evidence = _match(capability, candidate_tokens, implicit_id)
             if explicit:
-                candidate_score = max(MIN_MATCH_SCORE, candidate_score)
+                candidate_score = 1000 + min(candidate_score, 100)
                 candidate_evidence = (*candidate_evidence, "explicit capability reference")
-            if scoped:
-                candidate_score = max(MIN_MATCH_SCORE, candidate_score)
-                candidate_evidence = (*candidate_evidence, f"matched declared purpose: {purpose}")
-            if candidate_score > score and (scoped or _has_task_context(capability, candidate_context, implicit_id)):
+            elif semantic or compatible or declared:
+                if not _anchors_allow(capability, candidate_context):
+                    rejected_reason = "missing_context"
+                    continue
+                candidate_score = (50 if semantic else 32) + min(candidate_score, 20)
+                if semantic:
+                    candidate_score += 55 * hit.focused + 65 * hit.platform
+                if declared:
+                    candidate_evidence = (*candidate_evidence, "exact catalog field")
+                if compatible:
+                    candidate_evidence = (*candidate_evidence, f"matched declared purpose: {purpose}")
+            elif not candidate_score or not _has_task_context(capability, candidate_context, implicit_id):
+                continue
+            elif goals and _FEEDBACK_ANALYSIS_MARKER not in tokens and index.purposes[pos].isdisjoint(goals) and (
+                index.purposes[pos] or (hit and len(hit.evidence) < 2 and identifier not in tokens)
+            ):
+                rejected_reason = "intent_mismatch"
+                continue
+            if hit and not explicit:
+                if candidate_score >= MIN_MATCH_SCORE or (len(hit.evidence) >= 2 and hit.cosine >= .20):
+                    candidate_score += hit.bonus()
+                candidate_evidence = (*candidate_evidence, *hit.reasons())
+            if candidate_score > score:
                 score, evidence, matched_context = candidate_score, candidate_evidence, candidate_context
-                matched_purpose = purpose if scoped else None
+                operation = op
+                matched_purpose = None if explicit else (purpose if scoped else None)
+                if hit and not explicit and (hit.intent in goals or hit.platform):
+                    matched_purpose = hit.intent or "requested platform"
         reason = _eligibility_reason(
             capability,
             normalized_agent,
             task_tokens=matched_context,
             include_pilot=include_pilot,
         )
-        evaluations.append(_Evaluation(capability, score, evidence, reason, matched_purpose))
+        if not score and rejected_reason:
+            score, reason = 1, reason or rejected_reason
+        evaluations.append(_Evaluation(capability, score, evidence, reason, matched_purpose, operation))
 
     eligible_by_type = {kind: [] for kind in _SELECTION_LIMITS}
+    winners = {}
+    methods = {(v.operation, v.purpose) for v in evaluations
+               if v.capability.type == "skill" and v.reason is None and v.score >= MIN_MATCH_SCORE
+               and v.purpose in {"prose editing", "personal perspective"}}
     for item in evaluations:
+        if item.capability.type == "expert" and (item.operation, item.purpose) in methods:
+            continue
+        if (item.reason is None and item.capability.type in eligible_by_type and 64 <= item.score < 1000
+                and item.operation >= 0):
+            # Pure lexical scores are comparable only inside a capability type.
+            key = (item.operation, None if item.purpose else item.capability.type)
+            winners[key] = max(item.score, winners.get(key, 0))
+    for pos, item in enumerate(evaluations):
         if item.reason is None and item.score >= MIN_MATCH_SCORE and item.capability.type in eligible_by_type:
-            eligible_by_type[item.capability.type].append(item)
+            # Compare within the same operation before grouping by type. Never drop a second request.
+            best = max(winners.get((item.operation, kind), 0) for kind in (None, item.capability.type))
+            if item.score + 12 < best:
+                evaluations[pos] = replace(item, reason="stronger_purpose")
+            else:
+                eligible_by_type[item.capability.type].append(item)
     for group in eligible_by_type.values():
         group.sort(key=_evaluation_sort_key)
 
-    # Drop redundant editors before allocating the expert slot. A named expert
-    # has no inferred purpose, and a skill below the limit cannot cover the edit.
-    if any(item.purpose == "prose editing" for item in eligible_by_type["skill"][:MAX_SKILLS]):
-        eligible_by_type["expert"] = [item for item in eligible_by_type["expert"]
-                                      if item.purpose != "prose editing"]
+    # Prefer an equally specific method to a duplicate advisory role in the same operation.
+    # Explicit targets have no inferred purpose, and retain their original type.
+    offered = eligible_by_type["skill"][:MAX_SKILLS]
+    eligible_by_type["expert"] = [
+        expert for expert in eligible_by_type["expert"]
+        if not any(method.operation == expert.operation and method.purpose == expert.purpose
+                   and method.purpose and (method.purpose in {"prose editing", "personal perspective"}
+                                          or method.score >= expert.score - 5)
+                   for method in offered)
+    ]
 
     selected_evaluations: list[_Evaluation] = []
     rejected: list[RejectedCandidate] = []
@@ -775,7 +901,10 @@ def resolve_task(
                           and normalized_task in item.capability.description})
         if len(choices) > 1 and normalized_task not in _CONTEXT_WEAK_TOKENS | _GENERIC_ACTIONS:
             unresolved.append(f"请明确“{normalized_task}”的用途。相关候选有 " + "、".join(choices[:3]))
-    missing = tuple(unresolved) or (() if selected else ("no eligible capability matched task",))
+    for kind, identifier in sorted(requested, key=str):
+        if not any((kind is None or item.type == kind) and item.id.lower() == identifier for item in selected):
+            unresolved.append("unavailable capability: " + identifier)
+    missing = tuple(dict.fromkeys(unresolved)) or (() if selected else ("no eligible capability matched task",))
     return CapabilityPlan(
         task_text=normalized_task,
         agent=normalized_agent,
@@ -785,7 +914,7 @@ def resolve_task(
         missing=missing,
         rejected_total=rejected_total,
         needs_clarification=bool(unresolved),
-        suggestions=_suggest_names(missing_selectors, evaluations),
+        suggestions=_suggest_names(missing_selectors, evaluations, aliases),
     )
 
 
@@ -942,6 +1071,10 @@ def _has_task_context(capability: Capability, task_tokens: set[str], implicit_id
         if not has_context and not _has_compact_purpose_overlap(capability.description, task_tokens):
             return False
 
+    return _anchors_allow(capability, task_tokens)
+
+
+def _anchors_allow(capability, task_tokens):
     # Normalized bulk cohorts may declare their own explicit context anchors
     # in metadata.  Treat these as alternatives and require one complete
     # anchor before a narrow card can compete with generic capabilities.
@@ -1334,7 +1467,7 @@ def _resolve_task_references(text: str) -> str:
 def _normalize_task_text(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", text).lower()
     actions = (r"analy[sz]\w*|synthesi[sz]\w*|categori[sz]\w*|summari[sz]\w*|prioriti[sz]\w*|"
-               r"group\w*|cluster\w*|translat\w*|handle|manage|book|buy|reserve")
+               r"group\w*|cluster\w*|translat\w*|handle|manage|book|buy|reserve|refactor|debug|review|rewrite|send")
     # shortcut: English operation negation keeps quantity/permission conditions; extend with explicit scope cases.
     normalized = re.sub(rf"\b(?:do not|don't|never)\s+(?P<action>{actions})\b"
                         r"(?:(?!\b(?:but|however|instead|(?:and\s+)?then|and\s+(?:please|be\s+sure\s+to))\b)[^,;.!?\n])*",
@@ -1349,11 +1482,14 @@ def _task_parts(text: str) -> tuple[str, ...]:
     normalized = _normalize_task_text(text)
     # shortcut: explicit operation heads, extend with independent scope regressions.
     parts = re.split(
-        r"[,;.!?\n。！？；，]\s*(?=(?:然后|请?再|另请|同时)(?:请|帮我)?(?:用|使用|调用|整理|总结|润色|改写|翻译|给|把|将))|"
+        r"[。！？;；]\s*(?=(?:请)?(?:用|使用|调用))|"
+        r"[,;.!?\n。！？；，]\s*(?=(?:再|然后|顺便|另外|同时)请?帮我)|"
+        r"[,;.!?\n。！？；，]\s*(?=(?:然后|请?再|另请|同时)(?:请|帮我)?(?:用|使用|调用|整理|总结|润色|改写|翻译|分析|给|把|将))|"
         r"[,;.!?\n。！？；，]?\s*(?=(?:另外|顺便)(?:请|帮我|再)*"
         r"(?:用|使用|调用|把|将|查|看|发|做|整理|梳理|总结|润色|改写|翻译|给[^,。]{1,16}(?:发|写|回)))|"
+        r"[,;。]\s*(?=分析(?:用户|客户))|"
         r"(?:\band\s+|[,;.!?\n]\s*)(?=(?:(?:please|just|then)\s+|be\s+sure\s+to\s+)*"
-        r"(?:create|make|generate|prepare|build|write|handle|manage|book|buy|reserve|translate|review|check)\b)",
+        r"(?:create|make|generate|prepare|build|write|handle|manage|book|buy|reserve|translate|review|check|analy[sz]e)\b)",
         normalized,
     )
     operations = []

@@ -71,7 +71,9 @@ def read_resource(root, capability_id, capability_type, read_binding, *, path=No
                   offset=0, limit=8192, encoding="utf-8", agent=None):
     if capability_type not in {"skill", "expert", "workflow"}:
         raise ValueError("unsupported capability type")
-    _component(capability_id)
+    # Indexed formal IDs may be camelCase. Never transform the lookup or relax a managed path.
+    mixed = isinstance(capability_id, str) and capability_id.isascii() and capability_id != capability_id.lower()
+    _component(capability_id.lower() if mixed else capability_id)
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 256 <= limit <= 16384:
         raise ValueError("offset must be nonnegative and limit must be 256..16384 bytes")
     if encoding not in {"utf-8", "base64"}:
@@ -79,6 +81,8 @@ def read_resource(root, capability_id, capability_type, read_binding, *, path=No
     if path is not None:
         relative_path(path)
     value = read_capability(root, capability_id, capability_type, agent, read_binding=read_binding)
+    if mixed and ("manifest_digest" in value or not value.get("asset_path", "").startswith("library/")):
+        _component(capability_id)
     binding = capability_binding(value)
     if read_binding != binding:
         raise ValueError("read binding changed or incomplete; resolve the task again")

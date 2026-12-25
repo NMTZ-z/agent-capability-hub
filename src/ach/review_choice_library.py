@@ -72,6 +72,7 @@ class ReviewChoiceLibrary(MaintainerLibrary):
     def __init__(self, root, *, consent_handler=None, source_transport=None, package_limits=None):
         super().__init__(root, consent_handler=consent_handler, source_transport=source_transport)
         self.base = self.root / ".review-choice-library"
+        self._discovery = None
         self.package_limits = dict(package_limits or {})
         allowed = {"max_files", "max_package_bytes", "max_file_bytes"}
         if set(self.package_limits) - allowed or any(type(v) is not int or v < 1 for v in self.package_limits.values()):
@@ -1041,11 +1042,36 @@ class ReviewChoiceLibrary(MaintainerLibrary):
     def capabilities(self):
         return self._query(super().capabilities)
 
-    def search(self, query="", *, types=None, domains=None, statuses=None, readiness=None, limit=20):
+    def prepare_discovery(self):
+        """Warm the server's metadata view only for an already populated library."""
+        if (self.base / "entries").is_dir():
+            self.discovery_rows()
+
+    def discovery_rows(self):
+        """Server-local candidate cards only. Reads, usage, status and exports still verify bytes."""
+        from .local_git_source import observe_tree
+
+        if not self.base.exists():
+            self._discovery = None
+            return self.search("", _candidates=True)
+        with self._locked(shared=True):
+            stamp = (observe_tree(self._safe(self.base)), digest(_SOURCE_NAMES))
+            cached = self._discovery
+            if cached is not None and cached[0] == stamp:
+                return cached[1]
+        self._discovery = None
+        rows = self.search("", _candidates=True)
+        with self._locked(shared=True):
+            if (observe_tree(self._safe(self.base)), digest(_SOURCE_NAMES)) != stamp:
+                raise ValueError("review-choice catalog changed during discovery")
+            self._discovery = (stamp, rows)
+        return rows
+
+    def search(self, query="", *, types=None, domains=None, statuses=None, readiness=None, limit=20, _candidates=False):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("search limit must be 1..100")
         return self._query(lambda: super(ReviewChoiceLibrary, self).search(
-            query, types=types, domains=domains, statuses=statuses, readiness=readiness, limit=limit
+            query, types=types, domains=domains, statuses=statuses, readiness=readiness, limit=limit, _candidates=_candidates
         ))
 
     def status(self, job_id):
@@ -1301,7 +1327,7 @@ class ReviewChoiceLibrary(MaintainerLibrary):
                 key not in {"en", "zh"} or not isinstance(value, str) or not value.strip()
                 for key, value in profession.items()):
             profession = {}
-        purpose_fields = [key for key in ("description", "description_zh", "description_en")
+        purpose_fields = [key for key in ("description", "description_zh", "description_en", "summary", "purpose_name")
                           if isinstance(values.get(key), str) and values[key].strip()]
         purpose_fields.extend(f"profession.{key}" for key in ("en", "zh") if key in profession)
         display_names = []
@@ -1331,14 +1357,15 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         supplemental = _SOURCE_NAMES.get(purpose_evidence["source_blob_oid"], {})
         return {
             "description": purpose_description,
-            "purpose_name": profession.get("zh") or profession.get("en") or result["id"],
+            "purpose_name": values.get("purpose_name") or profession.get("zh") or profession.get("en") or result["id"],
             "purpose_role_context": role_context,
             "triggers": values.get("triggers", []),
             "dependencies": values.get("dependencies", []),
             "compatibility": {"hosts": values["compatibility"]} if values.get("compatibility") else {},
             "version": declared_version if declared_version != "unknown" else source["commit"],
             "declared_version": declared_version,
-            "catalog_source_metadata": {"purpose_status": "declared" if declared else "unknown",
+            "catalog_source_metadata": {**{key: values[key] for key in ("aliases", "summary", "tags") if key in values},
+                                        "purpose_status": "declared" if declared else "unknown",
                                         "purpose_source": "package_frontmatter" if declared else "unknown",
                                         "triggers_status": "declared" if "triggers" in values else "unknown",
                                         "dependencies_status": "declared" if "dependencies" in values else "unknown",

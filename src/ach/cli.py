@@ -29,6 +29,7 @@ from .importer.workbuddy import import_archive
 from .installer import InstallError, install_skill, uninstall_skill
 from .package_intake import PackageInbox
 from .github_package import fetch_github_package
+from .aliases import TYPES as ALIAS_TYPES, alias_page, edit_alias, load_aliases
 from .planning import resolve_task_response
 from .registry.catalog import VALID_CATALOG_STATUSES, VALID_READINESS
 from .registry.indexer import index_repository
@@ -45,6 +46,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("demo", help="add and index the two built-in examples offline")
     subparsers.add_parser("index", help="rebuild the SQLite index from library files")
+    alias = subparsers.add_parser("alias", help="manage local capability aliases")
+    actions = alias.add_subparsers(dest="action", required=True)
+    for verb in ("add", "remove"):
+        change = actions.add_parser(verb)
+        change.add_argument("name")
+        change.add_argument("--type", choices=ALIAS_TYPES, default="skill")
+        if verb == "add":
+            change.add_argument("id")
+    listing = actions.add_parser("list")
+    listing.add_argument("--offset", type=int, default=0)
+    listing.add_argument("--limit", type=int, default=50)
+
     search = subparsers.add_parser("search", help="search capabilities")
     search.add_argument("query")
     search.add_argument("--type", dest="types", action="append", choices=["workflow", "expert", "skill", "recipe"])
@@ -396,6 +409,15 @@ def main(argv: list[str] | None = None) -> int:
             print(str(error), file=sys.stderr)
             return 1
     root = args.root.resolve()
+    if args.command == "alias":
+        try:
+            result = (alias_page(root, args.offset, args.limit) if args.action == "list"
+                      else edit_alias(root, args.action, args.name, args.type, getattr(args, "id", None)))
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
     if args.command in {"fetch-github-package", "import-package", "review-request", "review-package", "read-package"}:
         try:
             inbox = PackageInbox(root)
@@ -482,9 +504,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.command == "search":
+        try:
+            aliases = load_aliases(root)
+        except (ValueError, OSError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
         with CapabilityStore(root / "registry" / "capabilities.db") as store:
             results = store.search(
                 args.query,
+                aliases=aliases,
                 types=args.types,
                 limit=args.limit,
                 domains=args.domains,
@@ -625,7 +653,7 @@ def main(argv: list[str] | None = None) -> int:
                 codex_home=args.codex_home,
                 hermes_skills_root=args.hermes_skills_root,
             )
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
         print(json.dumps(response, ensure_ascii=False, indent=2, sort_keys=True))

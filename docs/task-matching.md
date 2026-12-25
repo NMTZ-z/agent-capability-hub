@@ -18,7 +18,7 @@
 
 如果 `missing` 提示名称缺失或用途不清，先确认用户想做什么。出现在提示中的备选项不带读取指令。助手只按照 `selected` 中的 `next_call` 读取，并核对版本绑定。能读取指导不代表已完成任务，也不会授予安装、脚本执行或外部服务权限。
 
-## 匹配规则与边界
+## 目录范围与边界
 
 - 受管卡片保留 ID、展示名、职业名和用途说明。入口文件支持常见换行和缩进的跨行引号文本。结构化触发词状态仍以独立字段为准。正文和审查备注不参与受管用途匹配。
 - 显式点名优先匹配 ID 和显示名称。只在明确类型时，才用说明内标为“触发词”且带中文引号的短词补查。多个同类型结果需要确认。单纯提到故事人物不构成点名。
@@ -26,7 +26,33 @@
 - 日常说法通过动作、对象和来源声明的用途来匹配。当前覆盖的典型场景包括文稿编辑、会议整理、提炼人物思维、书籍拆解和学术编辑。复杂省略、嵌套引文、未声明的别名仍可能有歧义。搜索能给出更宽的备选范围。
 - 默认不推荐仅凭“创建”等泛词命中的能力。是否允许入选还取决于原有的审查、生命周期和宿主兼容性检查。目录检索与读取沿用当前版本和来源校验。
 
-这些规则适用于任务解析与受管库的 MCP 检索。`ach search` 仍查询本地 SQLite 索引。
+MCP 的 `search_capabilities` 合并本地索引和实时核验的受管目录，去重排序后取 `limit` 条。`ach search` 只查本地 SQLite 索引，清单改变后用同一目录执行 `ach index` 更新。`ach resolve` 与 MCP 的任务解析覆盖两种来源。
+
+## 给常用能力起别名
+
+沿用助手使用的数据目录。在 MCP 里调用 `search_capabilities` 核对目标的类型和 ID。假设已经接入了 `humanizer`，给它起名“顺稿”，可以在本机执行下面的命令。
+
+```sh
+D="$HOME/.local/share/ach"
+ach --root "$D" alias add 顺稿 humanizer
+ach --root "$D" alias list
+ach --root "$D" resolve "用顺稿工具把这段话改自然些"
+```
+
+默认类型为 `skill`。给专家起名可用 `ach --root "$D" alias add 思维导师 nuwa --type expert`。工作流用 `--type workflow`。取消别名用 `ach --root "$D" alias remove 顺稿`，非技能目标也要带原类型。同名同类型改指向前先移除旧映射。别名只记录指向，不会安装能力或改变信任状态。
+
+配置文件为数据目录下的 `.ach-aliases.json`。同一数据目录的调用者共享这份表，下一次查询生效。表内不应放密钥或个人资料。`list_capability_aliases(offset=0, limit=50)` 只读分页列出用户别名，按 `next_offset` 续查。内置中英文用语和拼音不在此表。维护配置应使用本机 CLI。
+
+## 本地检索和排序
+
+1. 识别引用材料、否定、独立操作和显式点名。点名缺失时，`missing` 指明问题，`did_you_mean` 最多给出三个带理由的可用候选，旧客户端仍可读 `suggestions`。请求“用女娃技能创建新技能”时，即使库里有创建技能的通用方法，也要先确认名称。
+2. 用当前可见目录的词频，按字段计算 BM25F 分数。名称、别名和 ID 权重最高，标签、触发词、摘要、职业、用途、领域和功能也参与检索。支持驼峰、连字符、有限拼音词表、英文词干和中文二三字片段。单个高频泛词不能单独支持推荐。
+3. 动作和对象映射到双语概念。比如“去机器味”和 “remove signs of AI-generated writing” 可以落在相同的编辑用途。用字词、子词、概念和用途的 TF-IDF 余弦相似度辅助排序。多义词和未覆盖的新行话仍可能漏选。语义词表见 [semantic-concepts.json](../src/ach/resources/semantic-concepts.json)，不需要在排名代码中登记新能力的 ID。
+4. 按类型、锚点、审查状态和宿主兼容性筛选。解析索引只保存目录文字及统计结果。常驻 MCP 进程在启动时核验已接入的受管目录，复用无正文目录卡。每次查询在共享锁下检查整棵目录的文件身份、模式、大小和纳秒级修改与状态时间。变化后重新核验，读取资源和首次回报仍检查当前绑定、来源和文件内容。可用 `detail="full"` 查看 `reasons` 和更多拒绝原因。`generic_only` 表示信号太泛，`intent_mismatch` 表示用途不符，`missing_context` 表示缺少必要上下文，`stronger_purpose` 表示同一步操作已有更明确的用途匹配。
+
+无需安装模型。宿主开发者已有本机编码器时，可给 Python 的 `resolve_task`、`resolve_task_response` 或 `create_server` 显式传入 `embedding_provider`。实现 [LocalEmbeddingProvider](../src/ach/semantic.py) 的 `embed(texts)` 方法，按输入顺序返回维度相同的有限数值向量。首项是当前任务片段或检索词，后续为各卡片的用途文字。仅注入可信、离线的实现。未配置或编码失败时沿用本地排序。该接口不自动查找服务、下载权重或读取 API Key。
+
+[同口径评测、复跑方式与限制](SEMANTIC_RESOLVER_BENCHMARK.md)
 
 ## 日常结果与详细证据
 
@@ -54,6 +80,12 @@
 从 rc18 升级时，读取完整说明、调用身份或反馈契约的脚本应显式请求详细卡片。`review` 和清单摘要等优先取外层字段，补充来源证据取 `source_metadata`。与外层相同的元数据不再重复。`catalog_source_metadata` 仅在同名字段存在不同值时保留差异。空的 `tags`、`domains`、`functions`、`triggers` 可省略，消费端可按空列表读取。标签与触发词相同时，受管卡片只保留 `triggers`。
 
 简版 `display_names` 合并上游展示名和经过核验的补名。详细模式分别查看 `source_metadata.display_names`、`supplemental_names` 和 `name_reference`。例如“女娲”技能的补名绑定到有相应标题和触发词的入口文件，文件内容变化后自动失效。不会把正文标题普遍加入索引。
+
+## 0.3.1 客户端兼容
+
+搜索结果与入选项保留 `type`、`id`，同时提供 `capability_type`、`capability_id` 和 `reviewed`。受管来源只在与内置归档的仓库和提交相符时补充 `suite=WorkBuddy`。请同时检查 `review_status` 和具体限制。已有静态审查可以包含明确问题，`reviewed` 不表示安全认证。试点、已停用和未审版本不会以已审核可用项提供给调用方。
+
+搜索卡仅用于发现。读取时按原样传入 `read_binding`。实际采用后，调用方为该次使用生成稳定的 `event_id`，用同一个值重报才能去重。调用方可把这个 ID 保存为自己的 `usage_ref`。仅浏览和选中都不构成使用，重复回报不会增加次数。
 
 ## 本地检查目录
 

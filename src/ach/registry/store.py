@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
+from ..semantic import SearchCandidate, rank_search
 from .models import Capability
 
 
@@ -72,7 +73,8 @@ class CapabilityStore:
             );
             """
         )
-        self.connection.execute("PRAGMA user_version = 4")
+        if schema_version != 4:
+            self.connection.execute("PRAGMA user_version = 4")
         self.connection.commit()
 
     def close(self) -> None:
@@ -141,16 +143,22 @@ class CapabilityStore:
                 )
         return len(items)
 
-    def get(self, capability_id: str, capability_type: str | None = None) -> Capability | None:
+    def get(self, capability_id: str, capability_type: str | None = None, *,
+            include_body: bool = True) -> Capability | None:
+        columns = "*" if include_body else (
+            "id, type, name, description, '' AS body, body_path, asset_path, tags_json, domains_json, "
+            "functions_json, source, source_id, trust_level, version, permissions_json, compatibility_json, "
+            "dependencies_json, catalog_status, readiness, execution_mode, risk_flags_json, catalog_origin, "
+            "source_metadata_json")
         if capability_type is not None:
             row = self.connection.execute(
-                "SELECT * FROM capabilities WHERE id = ? AND type = ?",
+                f"SELECT {columns} FROM capabilities WHERE id = ? AND type = ?",
                 (capability_id, capability_type),
             ).fetchone()
             return self._from_row(row) if row else None
 
         rows = self.connection.execute(
-            "SELECT * FROM capabilities WHERE id = ? ORDER BY type",
+            f"SELECT {columns} FROM capabilities WHERE id = ? ORDER BY type",
             (capability_id,),
         ).fetchall()
         if len(rows) > 1:
@@ -168,16 +176,19 @@ class CapabilityStore:
         domains: list[str] | None = None,
         statuses: list[str] | None = None,
         readiness: list[str] | None = None,
+        aliases=(),
     ) -> list[Capability]:
-        if not query.strip() or limit <= 0:
+        if limit <= 0:
             return []
-        safe_limit = min(limit, 100)
+        candidates = self.search_candidates(query, types, domains, statuses, readiness)
+        ranked = rank_search(query, candidates, min(limit, 100), aliases)
+        return [item for row in ranked if (item := self.get(row.capability.id, row.capability.type))]
+
+    def search_candidates(self, query, types=None, domains=None, statuses=None, readiness=None):
         terms = re.findall(r"[\w-]+", query, flags=re.UNICODE)
         if not terms:
             return []
-        fts_query = " AND ".join('"' + term.replace('"', '""') + '"' for term in terms)
-        params: list[object] = [fts_query]
-        filters = ["capabilities_fts MATCH ?"]
+        params, filters = [], ["1"]
         if types:
             placeholders = ",".join("?" for _ in types)
             filters.append(f"c.type IN ({placeholders})")
@@ -194,63 +205,31 @@ class CapabilityStore:
             placeholders = ",".join("?" for _ in readiness)
             filters.append(f"c.readiness IN ({placeholders})")
             params.extend(readiness)
-        params.append(safe_limit)
+        where = " AND ".join(filters)
+        # Keep FTS body matches for discovery only. The semantic cache never holds bodies.
+        fts = " AND ".join('"' + term + '"' for term in terms)
+        join = "JOIN capabilities c ON c.id = f.capability_id AND c.type = f.capability_type"
         try:
-            rows = self.connection.execute(
-                f"""
-                SELECT c.*
-                FROM capabilities_fts AS f
-                JOIN capabilities AS c
-                  ON c.id = f.capability_id AND c.type = f.capability_type
-                WHERE {' AND '.join(filters)}
-                ORDER BY bm25(capabilities_fts), c.id
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
+            lexical = set(map(tuple, self.connection.execute(
+                f"SELECT c.type,c.id FROM capabilities_fts f {join} WHERE capabilities_fts MATCH ? AND {where}",
+                [fts, *params])))
         except sqlite3.OperationalError:
-            rows = []
-
-        if not rows:
-            rows = self._like_search(terms, types, safe_limit, domains, statuses, readiness)
-        return [self._from_row(row) for row in rows]
-
-    def _like_search(
-        self,
-        terms: list[str],
-        types: list[str] | None,
-        limit: int,
-        domains: list[str] | None,
-        statuses: list[str] | None,
-        readiness: list[str] | None,
-    ) -> list[sqlite3.Row]:
-        predicates = []
-        params: list[object] = []
-        for term in terms:
-            pattern = f"%{term}%"
-            predicates.append("(c.name LIKE ? OR c.description LIKE ? OR c.tags_json LIKE ? OR c.domains_json LIKE ? OR c.functions_json LIKE ? OR c.body LIKE ?)")
-            params.extend([pattern] * 6)
-        filters = list(predicates)
-        if types:
-            placeholders = ",".join("?" for _ in types)
-            filters.append(f"c.type IN ({placeholders})")
-            params.extend(types)
-        if domains:
-            filters.append("(" + " OR ".join("c.domains_json LIKE ?" for _ in domains) + ")")
-            params.extend(f'%"{domain}"%' for domain in domains)
-        if statuses:
-            placeholders = ",".join("?" for _ in statuses)
-            filters.append(f"c.catalog_status IN ({placeholders})")
-            params.extend(statuses)
-        if readiness:
-            placeholders = ",".join("?" for _ in readiness)
-            filters.append(f"c.readiness IN ({placeholders})")
-            params.extend(readiness)
-        params.append(limit)
-        return self.connection.execute(
-            f"SELECT c.* FROM capabilities AS c WHERE {' AND '.join(filters)} ORDER BY c.id LIMIT ?",
-            params,
-        ).fetchall()
+            lexical = set()
+        if not lexical and len(terms) <= 64:
+            columns = ("name", "description", "tags_json", "domains_json", "functions_json", "body")
+            term_filter = "(" + " OR ".join(f"c.{col} LIKE ?" for col in columns) + ")"
+            match = " AND ".join([term_filter] * len(terms))
+            patterns = [f"%{term}%" for term in terms for _ in columns]
+            lexical = set(map(tuple, self.connection.execute(
+                f"SELECT c.type,c.id FROM capabilities c WHERE {where} AND {match}", [*params, *patterns])))
+        rows = self.connection.execute(
+            f"""SELECT id, type, name, description, tags_json, domains_json, functions_json,
+                       source_metadata_json FROM capabilities c WHERE {where} ORDER BY type, id""", params)
+        return [SearchCandidate(Capability(
+            id=r["id"], type=r["type"], name=r["name"], description=r["description"],
+            tags=json.loads(r["tags_json"]), domains=json.loads(r["domains_json"]),
+            functions=json.loads(r["functions_json"]), source_metadata=json.loads(r["source_metadata_json"])
+        ), (r["type"], r["id"]) in lexical) for r in rows]
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> Capability:

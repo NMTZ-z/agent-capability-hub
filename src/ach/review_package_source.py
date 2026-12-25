@@ -392,19 +392,26 @@ def _check_layout(directory, plan, *, allow_missing=False):
     if directory.resolve() != directory or directory.is_symlink() or not directory.is_dir():
         raise ValueError('regular package directory required')
     expected_files = {f['path'] for f in plan['files']}
-    expected_dirs = {str(p) for f in plan['files'] for p in Path(f['path']).parents if str(p) != '.'}
+    expected_dirs = set()
+    for name in expected_files:
+        parent = name.rpartition('/')[0]
+        while parent and parent not in expected_dirs:
+            expected_dirs.add(parent)
+            parent = parent.rpartition('/')[0]
     seen_files, seen_dirs = set(),set()
     def error(exc):
         raise exc
+    # os.walk yields descendants of the validated root. Convert the parent once per directory.
     for parent, dirs, names in os.walk(directory,followlinks=False,onerror=error):
+        rel_parent = Path(parent).relative_to(directory)
+        prefix = rel_parent.as_posix() + "/" if rel_parent.parts else ""
         for name in dirs:
-            path = Path(parent)/name
-            rel = path.relative_to(directory).as_posix()
-            if path.is_symlink() or rel not in expected_dirs:
+            rel = prefix + name
+            if os.path.islink(os.path.join(parent, name)) or rel not in expected_dirs:
                 raise ValueError('unexpected directory or symlink in package')
             seen_dirs.add(rel)
         for name in names:
-            rel = (Path(parent)/name).relative_to(directory).as_posix()
+            rel = prefix + name
             if rel not in expected_files:
                 raise ValueError('unexpected file in package')
             seen_files.add(rel)

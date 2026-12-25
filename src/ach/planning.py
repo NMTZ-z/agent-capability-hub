@@ -4,13 +4,15 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .aliases import load_aliases
+from .semantic import LocalEmbeddingProvider
 from .adapters import inspect_agent_skills, inspect_agent_status
 from .registry.indexer import index_repository
 from .maintainer_library import MaintainerLibrary
 from .review_choice_library import ReviewChoiceLibrary
 from .reviewed_library import ReviewedLibrary
 from .resolver import resolve_task as resolve_capability_plan
-from .response_views import Detail, check_detail, compact_plan
+from .response_views import Detail, check_detail, compact_plan, consumer_fields
 
 
 def resolve_task_response(
@@ -22,6 +24,8 @@ def resolve_task_response(
     codex_home: Path | None = None,
     hermes_skills_root: Path | None = None,
     detail: Detail = "full",
+    embedding_provider: LocalEmbeddingProvider | None = None,
+    discovery: ReviewChoiceLibrary | None = None,
 ) -> dict[str, Any]:
     """Build the shared CLI/MCP response around the filesystem-free plan core.
 
@@ -50,9 +54,12 @@ def resolve_task_response(
                 )
         indexed.append(capability)
     indexed_keys = {(c.type, c.id) for c in indexed}
-    review_library = ReviewChoiceLibrary(root)
+    review_library = discovery or ReviewChoiceLibrary(root)
+    if discovery is not None and discovery.root != root.resolve():
+        raise ValueError("catalog belongs to another data root")
     active_state = review_library._active_state()
-    review_capabilities = review_library.capabilities()
+    review_capabilities = ([row.capability for row in discovery.discovery_rows()]
+                           if discovery is not None else review_library.capabilities())
     if review_library._active_state() != active_state:
         raise ValueError("active capability versions changed during task resolution")
     active_review_keys = {
@@ -82,9 +89,11 @@ def resolve_task_response(
         else capability
         for capability in candidates
     ]
+    aliases = load_aliases(root)
     verified = set()
     while True:
-        plan = resolve_capability_plan(task_text, match_candidates, agent=agent, include_pilot=include_pilot)
+        plan = resolve_capability_plan(task_text, match_candidates, agent=agent, include_pilot=include_pilot,
+                                       aliases=aliases, embedding_provider=embedding_provider)
         unavailable = set()
         for item in plan.selected:
             key = (item.type, item.id)
@@ -118,6 +127,7 @@ def resolve_task_response(
     for item in response["selected"]:
         key = (item["type"], item["id"])
         capability = capabilities[key]
+        item.update(consumer_fields(capability.to_catalog_dict(), managed=key in managed))
         item.update(version=capability.version, source=capability.source,
                     source_id=capability.source_id,
                     source_commit=capability.source_metadata.get("source_commit"),

@@ -213,10 +213,11 @@ def _stage_asset(source_dir: Path, kind: str, root: Path, report: ImportReport, 
         wrapper_metadata = package_metadata(metadata_body.read_text(encoding="utf-8")) if wrapper_used else {}
         metadata = {**wrapper_metadata, **body_metadata}
         source_metadata_file = body if body_metadata else metadata_body
-        frontmatter_purpose = bool(metadata.get("description") or metadata.get("triggers"))
+        frontmatter_purpose = any(metadata.get(k) for k in (
+            "description", "description_zh", "description_en", "summary", "profession", "triggers"))
         if not metadata.get("description"):
             metadata["description"] = _plugin_description(source_dir)
-        metadata["purpose_status"] = "declared" if metadata.get("description") or metadata.get("triggers") else "unknown"
+        metadata["purpose_status"] = "declared" if frontmatter_purpose or metadata.get("description") else "unknown"
         metadata["purpose_source"] = (
             "package_frontmatter" if frontmatter_purpose else "package_plugin" if metadata.get("description") else "unknown"
         )
@@ -287,14 +288,14 @@ def package_metadata(source: str) -> dict[str, object]:
                 values[localized[1]] = names
             continue
         match = re.fullmatch(
-            r"(description(?:_zh|_en)?|displayName|display_name(?:_en|_zh)?|triggers|dependencies|compatibility|version):[ \t]*(.*)",
+            r"(description(?:_zh|_en)?|displayName|display_name(?:_en|_zh)?|triggers|dependencies|compatibility|version|tags|summary|aliases|purpose_name):[ \t]*(.*)",
             lines[index],
         )
         if match is None:
             continue
         key, value = match.groups()
         value = _strip_frontmatter_comment(value).strip()
-        if key.startswith("description"):
+        if key.startswith("description") or key == "summary":
             block = re.fullmatch(r"([|>])([+-]?)(?:[ \t]+#.*)?", value)
             if block:
                 remaining = lines[index + 1:end]
@@ -320,7 +321,7 @@ def package_metadata(source: str) -> dict[str, object]:
                 if scalar:
                     values[key] = scalar
             continue
-        if key in {"triggers", "dependencies", "compatibility"}:
+        if key in {"triggers", "dependencies", "compatibility", "aliases", "tags"}:
             items = []
             valid = False
             if value.startswith("[") and value.endswith("]"):
@@ -500,6 +501,10 @@ def _render_manifest(*, asset_id: str, kind: str, name: str, description: str, b
     dependencies = catalog_metadata.get("dependencies", [])
     compatibility = catalog_metadata.get("compatibility", [])
     source_metadata = {
+        **{k: v for k, v in catalog_metadata.items() if k in {
+            "aliases", "summary", "purpose_name", "tags", "triggers", "description_zh", "description_en",
+            "display_name", "displayName", "display_name_zh", "display_name_en"
+        } and isinstance(v, (str, list))},
         "purpose_status": catalog_metadata["purpose_status"],
         "purpose_source": catalog_metadata["purpose_source"],
         "triggers_status": "declared" if "triggers" in catalog_metadata else "unknown",
@@ -508,6 +513,12 @@ def _render_manifest(*, asset_id: str, kind: str, name: str, description: str, b
         "compatibility_status": "declared" if "compatibility" in catalog_metadata else "unknown",
         "provenance_status": catalog_metadata["provenance_status"],
     }
+    # Keep localized fields searchable without indexing the package body as a purpose.
+    for field, target in (("profession", "purpose_role_context"), ("displayName", "display_names"),
+                          ("display_name", "display_names")):
+        value = catalog_metadata.get(field)
+        if isinstance(value, dict):
+            source_metadata.setdefault(target, []).extend(value.values())
     lines = [
         f'id = "{_toml_string(asset_id)}"',
         f'type = "{kind}"',

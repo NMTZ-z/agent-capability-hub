@@ -2,13 +2,17 @@
 
 让不同 AI 助手共用同一份本地 Skill 和 Expert。助手接到任务时，能查找并取用合适的方法。
 
-**[v0.3.0 · 首个短期稳定版](https://github.com/NMTZ-z/agent-capability-hub/releases/tag/v0.3.0)**
+[中文口语、英文任务与本地别名](docs/task-matching.md) · [离线匹配评测](docs/SEMANTIC_RESOLVER_BENCHMARK.md)
 
-任务匹配在本机完成，无需另配模型或 API Key。接入对应能力后，可以直接说“帮我润色这段文稿，去掉 AI 味”，也可以点名“用女娲技能创建一个新的技能”。[查看常用说法和匹配规则](docs/task-matching.md)
+**0.3.1 候选版** 支持中英文口语检索、显式点名和本地别名。解析器在本机用词频、用途和相似度排序，默认无需 API Key，不下载模型。已接入的受管目录会在 MCP 服务启动时核验。首次启动需要等目录核验完成，之后文件变化会触发重新核验。
+
+[更新记录](CHANGELOG.md) · [真实目录评测和发布检查](docs/RELEASE_AUDIT_V031.md)
+
+[已发布的 0.3.0 稳定版](https://github.com/NMTZ-z/agent-capability-hub/releases/tag/v0.3.0) · [稳定版源码 ZIP](https://github.com/NMTZ-z/agent-capability-hub/archive/refs/tags/v0.3.0.zip)。本文其余示例针对本目录中的代码。
 
 ## 1. 安装
 
-准备 Python 3.12 或更高版本，下载 [v0.3.0 源码 ZIP](https://github.com/NMTZ-z/agent-capability-hub/archive/refs/tags/v0.3.0.zip)。解压后，在包含 `pyproject.toml` 的目录中运行以下命令（macOS / Linux）。
+准备 Python 3.12 或更高版本。在包含 `pyproject.toml` 的源码目录中运行以下命令。
 
 ```sh
 python3.12 -m venv .venv && .venv/bin/python -m pip install '.[mcp]'
@@ -88,8 +92,8 @@ mcp_servers:
 
 ACH 将已取得的能力供助手检索和读取。运行外部脚本、安装依赖或使用账户需要各自的授权。框架采用 [MIT](LICENSE)，WorkBuddy 权利与署名见[第三方声明](THIRD-PARTY-NOTICES.md)。
 
-## 4. 从预发布版升级
+## 4. 从旧版本升级
 
-保留原来的数据目录和备份。在新目录安装稳定版，更新客户端使用的 Python 路径，沿用原有的 `--root`。重连并刷新工具列表，调用 `get_capability_read_contract` 确认 `server_version` 为 `0.3.0`。共用服务的升级和重连步骤见[共享服务](docs/shared-daemon.md)。
+保留数据目录和备份，在新目录安装候选包。确认升级后再更新客户端使用的 Python 路径，沿用原来的 `--root`，重连并刷新工具列表。调用 `get_capability_read_contract` 核对 `server_version` 为 `0.3.1`。共用服务的升级和回退见[共享服务](docs/shared-daemon.md)。
 
-`search_capabilities`、`get_capability_card` 和 `resolve_task` 默认返回摘要。要查看来源、审查依据或详细匹配理由，传入 `detail="full"`。原有脚本请留意[字段变化和分页读取方式](docs/task-matching.md#目录卡和原有客户端)。
+搜索、目录卡和任务计划默认返回摘要。依据 `next_call` 读取，并保留原始版本绑定。详见[字段变化和分页读取方式](docs/task-matching.md#目录卡和原有客户端)。

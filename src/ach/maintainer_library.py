@@ -18,6 +18,8 @@ from .maintainer_declarations import is_declaration, entry_path, acquired_tree_o
 from .package_intake import PackageInbox
 from .reviewed_library import AdmissionBusy, ReviewedLibrary, _component, _json
 from .registry.models import VerifiedMaintainerCapability
+from .aliases import load_aliases
+from .semantic import SearchCandidate, rank_search
 from .remote_git_source import (SharedRemoteSnapshot, RemoteFetchError, acquisition_plan,
                                 FETCH_TIMEOUT_SECONDS, FETCH_LOW_SPEED_SECONDS, FETCH_LOW_SPEED_BYTES_PER_SECOND)
 
@@ -632,8 +634,8 @@ class MaintainerLibrary:
                              "trust_basis": "current user-selected publisher result; not certification"})
 
     @classmethod
-    def _card(cls, value):
-        return {**cls._capability(value).to_catalog_dict(),
+    def _card(cls, value, capability=None):
+        return {**(capability or cls._capability(value)).to_catalog_dict(),
                 **{k: v for k, v in value.items() if k not in {"body", "files", "historical_assessment"}}}
 
     def card(self, capability_id, capability_type=None):
@@ -671,12 +673,13 @@ class MaintainerLibrary:
     def _matches_query(value, card, query):
         return query.casefold() in (value["id"] + " " + card["description"] + " " + value["body"]).casefold()
 
-    def search(self, query="", *, types=None, domains=None, statuses=None, readiness=None, limit=20):
+    def search(self, query="", *, types=None, domains=None, statuses=None, readiness=None, limit=20, _candidates=False):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("search limit must be 1..100")
         rows = []
         for value in self._live_values():
-            card = self._card(value)
+            capability = self._capability({**value, "body": ""})
+            card = self._card(value, capability)
             if types and card["type"] not in types:
                 continue
             if domains and not set(domains).intersection(card["domains"]):
@@ -685,9 +688,9 @@ class MaintainerLibrary:
                 continue
             if readiness and card["readiness"] not in readiness:
                 continue
-            if query and not self._matches_query(value, card, query):
-                continue
-            rows.append(card)
-            if len(rows) >= limit:
+            rows.append(SearchCandidate(capability, self._matches_query(value, card, query), card))
+            if not query and len(rows) >= limit and not _candidates:
                 break
-        return rows
+        if _candidates:
+            return rows
+        return [row.card for row in rank_search(query, rows, limit, load_aliases(self.root))]
