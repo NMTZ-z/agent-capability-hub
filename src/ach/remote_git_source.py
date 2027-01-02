@@ -6,6 +6,7 @@ the upstream identity. Unselected objects may be retained, never exposed here.
 from __future__ import annotations
 
 from contextvars import ContextVar
+from functools import lru_cache
 import hashlib
 import errno
 import json
@@ -291,6 +292,13 @@ class SharedRemoteSnapshot:
         raw = snapshot._git("ls-tree", "-r", "-t", "-z", "--full-tree", root)
         if len(raw) > MAX_BYTES:
             raise ValueError("tree index byte limit exceeded")
+        return root, [{"path": path, "mode": mode, "type": kind, "oid": oid}
+                      for path, mode, kind, oid in SharedRemoteSnapshot._decode_index(raw)]
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _decode_index(raw):
+        # Only memoize pure parsing. Each read still hashes the pack and asks Git for the complete tree.
         entries = []
         for record in raw.split(b"\0"):
             if not record:
@@ -300,12 +308,12 @@ class SharedRemoteSnapshot:
             if (mode, kind) not in {("040000", "tree"), ("100644", "blob"), ("100755", "blob"),
                                   ("120000", "blob"), ("160000", "commit")} or not re.fullmatch("[0-9a-f]{40}", oid):
                 raise ValueError("invalid tree index identity")
-            entries.append({"path": path, "mode": mode, "type": kind, "oid": oid})
+            entries.append((path, mode, kind, oid))
             if len(entries) > MAX_TREE_ENTRIES:
                 raise ValueError("tree index entry limit exceeded")
-        if len({e["path"] for e in entries}) != len(entries):
+        if len({e[0] for e in entries}) != len(entries):
             raise ValueError("duplicate source path")
-        return root, entries
+        return tuple(entries)
 
     @staticmethod
     def _verify_transfer(snapshot):

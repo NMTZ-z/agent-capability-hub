@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from ..semantic import SearchCandidate, rank_search
+from ..semantic import SearchCandidate, entry_keywords, rank_search
 from .models import Capability
 
 
@@ -224,11 +224,12 @@ class CapabilityStore:
                 f"SELECT c.type,c.id FROM capabilities c WHERE {where} AND {match}", [*params, *patterns])))
         rows = self.connection.execute(
             f"""SELECT id, type, name, description, tags_json, domains_json, functions_json,
-                       source_metadata_json FROM capabilities c WHERE {where} ORDER BY type, id""", params)
+                       source_metadata_json, substr(body, 1, 8192) AS intro FROM capabilities c WHERE {where} ORDER BY type, id""", params)
         return [SearchCandidate(Capability(
             id=r["id"], type=r["type"], name=r["name"], description=r["description"],
             tags=json.loads(r["tags_json"]), domains=json.loads(r["domains_json"]),
-            functions=json.loads(r["functions_json"]), source_metadata=json.loads(r["source_metadata_json"])
+            functions=json.loads(r["functions_json"]), source_metadata=json.loads(r["source_metadata_json"]),
+            entry_keywords=entry_keywords(r["intro"])
         ), (r["type"], r["id"]) in lexical) for r in rows]
 
     @staticmethod

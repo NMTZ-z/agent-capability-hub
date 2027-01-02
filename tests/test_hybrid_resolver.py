@@ -32,6 +32,16 @@ class HybridTests(unittest.TestCase):
                 self.assertIn("semantic", str(selected.reasons))
         self.assertFalse(resolve_task("创建", cards).selected)
 
+    def test_unrelated_chat_and_explicit_exclusions_do_not_start_a_plan(self):
+        cards = [card("quill", "skill", "Polish prose and remove AI writing patterns."),
+                 card("patch", "expert", "Review code changes for defects."),
+                 card("canvas", "skill", "Create charts from spreadsheet data.")]
+        for task in ("早安，辛苦啦", "Please pass the salt.", "这次不用审查代码", "先别润色文稿",
+                     "Don't review the patch", "帮我处理一下"):
+            with self.subTest(task=task):
+                self.assertFalse(resolve_task(task, cards).selected)
+        self.assertEqual([c.id for c in resolve_task("帮我审查代码", cards).selected], ["patch"])
+
     def test_generic_only_and_field_weights(self):
         cards = [card("landing", "skill", "创建页面，处理文件，优化工具")]
         for q in ("处理文件", "帮我处理这些文件", "优化工具"):

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .aliases import load_aliases
+from .discovery_cache import DiscoveryView
 from .semantic import LocalEmbeddingProvider
 from .adapters import inspect_agent_skills, inspect_agent_status
 from .registry.indexer import index_repository
@@ -25,7 +26,7 @@ def resolve_task_response(
     hermes_skills_root: Path | None = None,
     detail: Detail = "full",
     embedding_provider: LocalEmbeddingProvider | None = None,
-    discovery: ReviewChoiceLibrary | None = None,
+    discovery: ReviewChoiceLibrary | DiscoveryView | None = None,
 ) -> dict[str, Any]:
     """Build the shared CLI/MCP response around the filesystem-free plan core.
 
@@ -54,11 +55,12 @@ def resolve_task_response(
                 )
         indexed.append(capability)
     indexed_keys = {(c.type, c.id) for c in indexed}
-    review_library = discovery or ReviewChoiceLibrary(root)
-    if discovery is not None and discovery.root != root.resolve():
+    view = discovery if isinstance(discovery, DiscoveryView) else None
+    review_library = view.library if view else discovery or ReviewChoiceLibrary(root)
+    if discovery is not None and review_library.root != root.resolve():
         raise ValueError("catalog belongs to another data root")
     active_state = review_library._active_state()
-    review_capabilities = ([row.capability for row in discovery.discovery_rows()]
+    review_capabilities = ([row.capability for row in (view.rows if view else discovery.discovery_rows())]
                            if discovery is not None else review_library.capabilities())
     if review_library._active_state() != active_state:
         raise ValueError("active capability versions changed during task resolution")
@@ -192,7 +194,11 @@ def resolve_task_response(
     }
     if detail == "summary":
         compact_plan(response)
-    if plan.needs_clarification:
+    if plan.opted_out:
+        response["continuation"]["instruction"] = (
+            "The user declined capability use. Do not invoke tools, skills, experts or workflows for this request."
+        )
+    elif plan.needs_clarification:
         response["continuation"]["instruction"] = (
             "请先向用户确认 missing 中未找到或有歧义的名称、用途，不要替换指定能力或自动读取备选项。"
             + (response["continuation"]["instruction"] if response["selected"] else "")

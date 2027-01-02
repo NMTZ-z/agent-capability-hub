@@ -6,6 +6,7 @@ installation, host registration, or authenticated-human claim is made here.
 from __future__ import annotations
 
 import copy
+from concurrent.futures import Future
 from contextvars import ContextVar
 from dataclasses import replace
 import hashlib
@@ -15,9 +16,11 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import unicodedata
 from urllib.parse import urlparse, unquote
 
+from . import discovery_cache
 from . import reviewed_library as _reviewed_library
 from .local_git_source import FileUnlinkedDuringRead, MAX_OBJECT_BYTES, read_regular, safe_path
 from .review_package_source import (preview_package, materialize_package, verify_package,
@@ -28,6 +31,7 @@ from .maintainer_library import HostDecision, MaintainerLibrary, _UNSET
 from .maintainer_results import digest
 from .importer.workbuddy import package_metadata
 from .resolver import matches_purpose_query
+from .semantic import entry_keywords, searchable_description
 from .review_catalog import is_review_choice
 from .reviewed_library import _component, _json
 from .source_capacity import SourceBudget
@@ -73,6 +77,9 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         super().__init__(root, consent_handler=consent_handler, source_transport=source_transport)
         self.base = self.root / ".review-choice-library"
         self._discovery = None
+        self._discovery_lock = threading.Lock()
+        self._source_lock = threading.Lock()
+        self._source_checks = {}
         self.package_limits = dict(package_limits or {})
         allowed = {"max_files", "max_package_bytes", "max_file_bytes"}
         if set(self.package_limits) - allowed or any(type(v) is not int or v < 1 for v in self.package_limits.values()):
@@ -768,6 +775,34 @@ class ReviewChoiceLibrary(MaintainerLibrary):
             result["recovery_token"] = acquisition_recovery_token(job_id, run, failure)
         return result
 
+    def _verified_remote(self, manager):
+        """Overlap only the identical fixed-source check. Never reuse a completed read."""
+        before = self._observe_query_source(manager.cache, manager)
+        with self._source_lock:
+            pending = self._source_checks.get(manager.key)
+            if pending is None:
+                pending = self._source_checks[manager.key] = Future()
+                leader = True
+            else:
+                leader = False
+        if leader:
+            try:
+                snapshot, _ = manager.acquire(allow_fetch=False)
+                if self._observe_query_source(manager.cache, manager) != before:
+                    raise ValueError("review-choice source changed during verification")
+            except BaseException as error:
+                pending.set_exception(error)
+                raise
+            else:
+                pending.set_result((snapshot, before))
+            finally:
+                with self._source_lock:
+                    del self._source_checks[manager.key]
+        snapshot, verified = pending.result()
+        if verified != before or self._observe_query_source(manager.cache, manager) != before:
+            raise ValueError("review-choice source changed during verification")
+        return snapshot
+
     def _verify_complete(self, item_id, job_id, manifest, selection):
         if not selection["accepted"] or item_id not in selection["selected_ids"]:
             raise ValueError("review choice withdrawn or item deselected")
@@ -809,7 +844,7 @@ class ReviewChoiceLibrary(MaintainerLibrary):
                 snapshot = LocalGitSnapshot(self._safe(self._job(job_id) / "source.git"), manifest["source"]["commit"])
             else:
                 manager = SharedRemoteSnapshot(self._safe(self.base / "sources"), manifest["source"], transport=self.source_transport)
-                snapshot, _ = manager.acquire(allow_fetch=False)
+                snapshot = self._verified_remote(manager)
         validate_plan(plan)
         original = preview_package(snapshot, item_id, **plan["limits"])
         if {k: v for k, v in original.items() if k != "limits"} != {k: v for k, v in plan.items() if k != "limits"}:
@@ -1047,29 +1082,33 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         if (self.base / "entries").is_dir():
             self.discovery_rows()
 
+    @staticmethod
+    def _names_digest():
+        return digest(_SOURCE_NAMES)
+
     def discovery_rows(self):
-        """Server-local candidate cards only. Reads, usage, status and exports still verify bytes."""
-        from .local_git_source import observe_tree
+        """A caller requesting all rows needs an immediate check of the whole snapshot."""
+        return discovery_cache.snapshot(self, eager=True).rows
 
-        if not self.base.exists():
-            self._discovery = None
-            return self.search("", _candidates=True)
-        with self._locked(shared=True):
-            stamp = (observe_tree(self._safe(self.base)), digest(_SOURCE_NAMES))
-            cached = self._discovery
-            if cached is not None and cached[0] == stamp:
-                return cached[1]
-        self._discovery = None
-        rows = self.search("", _candidates=True)
-        with self._locked(shared=True):
-            if (observe_tree(self._safe(self.base)), digest(_SOURCE_NAMES)) != stamp:
-                raise ValueError("review-choice catalog changed during discovery")
-            self._discovery = (stamp, rows)
-        return rows
+    def discover(self, render):
+        return discovery_cache.discover(self, render)
 
-    def search(self, query="", *, types=None, domains=None, statuses=None, readiness=None, limit=20, _candidates=False):
+    def search(self, query="", *, types=None, domains=None, statuses=None, readiness=None, limit=20,
+               _candidates=False, _changed=None):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("search limit must be 1..100")
+        if _changed is not None:
+            rows = []
+            for item in sorted(_changed):
+                plural, identifier = item.split("/", 1)
+                try:
+                    value = self.read(identifier, plural[:-1])
+                except _reviewed_library.AdmissionBusy:
+                    raise
+                except (OSError, ValueError, KeyError, StopIteration):
+                    continue
+                rows.append(self._candidate(value, query))
+            return rows
         return self._query(lambda: super(ReviewChoiceLibrary, self).search(
             query, types=types, domains=domains, statuses=statuses, readiness=readiness, limit=limit, _candidates=_candidates
         ))
@@ -1302,6 +1341,8 @@ class ReviewChoiceLibrary(MaintainerLibrary):
         tags = list(dict.fromkeys(value.get("triggers", [])))
         return replace(capability, name=purpose_name if isinstance(purpose_name, str) else capability.name,
                        description=value.get("description", ""), tags=tags,
+                       entry_keywords=entry_keywords(value["body"]),
+                       domains=list(value.get("domains", [])), functions=list(value.get("functions", [])),
                        dependencies=list(value.get("dependencies", [])),
                        compatibility={**capability.compatibility, **value.get("compatibility", {})},
                        version=value.get("version", "unknown"),
@@ -1360,11 +1401,12 @@ class ReviewChoiceLibrary(MaintainerLibrary):
             "purpose_name": values.get("purpose_name") or profession.get("zh") or profession.get("en") or result["id"],
             "purpose_role_context": role_context,
             "triggers": values.get("triggers", []),
+            **{k: values[k] for k in ("domains", "functions") if k in values},
             "dependencies": values.get("dependencies", []),
             "compatibility": {"hosts": values["compatibility"]} if values.get("compatibility") else {},
             "version": declared_version if declared_version != "unknown" else source["commit"],
             "declared_version": declared_version,
-            "catalog_source_metadata": {**{key: values[key] for key in ("aliases", "summary", "tags") if key in values},
+            "catalog_source_metadata": {**{key: values[key] for key in ("aliases", "summary", "tags", "name") if key in values},
                                         "purpose_status": "declared" if declared else "unknown",
                                         "purpose_source": "package_frontmatter" if declared else "unknown",
                                         "triggers_status": "declared" if "triggers" in values else "unknown",
@@ -1387,12 +1429,13 @@ class ReviewChoiceLibrary(MaintainerLibrary):
     @staticmethod
     def _matches_query(value, card, query):
         metadata = card["source_metadata"]
-        terms = " ".join([value["id"], card["name"], card["description"], *card["tags"], *card["dependencies"],
+        description = searchable_description(card["description"])
+        terms = " ".join([value["id"], card["name"], description, *card["tags"], *card["dependencies"],
                           *metadata.get("display_names", []), *metadata.get("supplemental_names", []),
                           *metadata.get("purpose_role_context", [])])
         terms = unicodedata.normalize("NFKC", terms).casefold()
         query = unicodedata.normalize("NFKC", query).strip().casefold()
-        if query in terms or matches_purpose_query(query, metadata, card["description"]):
+        if query in terms or matches_purpose_query(query, metadata, description):
             return True
         if re.fullmatch(r"[\u3400-\u9fff]{2,12}", query) and len(query) % 2 == 0:
             aliases = {"会议": ("会议", "meeting"), "纪要": ("纪要", "minutes", "notes", "行动项"),

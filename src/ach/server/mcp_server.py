@@ -326,6 +326,7 @@ def create_server(
     from anyio import CapacityLimiter, to_thread
 
     disk_slots = CapacityLimiter(2)
+    card_slots = CapacityLimiter(4)
     audit_slot = CapacityLimiter(1)
     write_slot = CapacityLimiter(1)
 
@@ -335,7 +336,7 @@ def create_server(
             return await to_thread.run_sync(partial(function, *args, **kwargs), limiter=limiter)
         return call
 
-    def discovery(function):
+    def discovery(function, *, limiter=disk_slots):
         def encode(*args, **kwargs):
             result = function(*args, **kwargs)
             # Keep the SDK's output schema and both client representations.
@@ -348,7 +349,7 @@ def create_server(
             return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent=result)
 
         # Keep JSON encoding for large audits in the same worker as the lookup.
-        return wraps(function)(off_loop(encode))
+        return wraps(function)(off_loop(encode, limiter=limiter))
 
     offload_write = partial(off_loop, limiter=write_slot)
 
@@ -422,6 +423,11 @@ def create_server(
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("search limit must be 1..100")
         filters = dict(types=types, domains=domains, statuses=statuses, readiness=readiness)
+        return review_library.discover(lambda view: search_page(view, query, filters, limit, detail))
+
+    def search_page(view, query, filters, limit, detail):
+        types, domains = filters["types"], filters["domains"]
+        statuses, readiness = filters["statuses"], filters["readiness"]
         aliases = load_aliases(root)
         active = review_library._active_state()
         active_keys = {("skill" if path.startswith("skills/") else "expert", path.split("/", 1)[1])
@@ -429,7 +435,7 @@ def create_server(
         with CapabilityStore(database_path) as store:
             indexed = store.search_candidates(query, **filters)
             review = [replace(row, literal=review_library._matches_query(row.card, row.card, query))
-                      for row in review_library.discovery_rows()
+                      for row in view.rows
                       if (not types or row.capability.type in types)
                       and (not statuses or row.capability.catalog_status in statuses)
                       and (not domains or set(domains).intersection(row.capability.domains))
@@ -489,7 +495,7 @@ def create_server(
         return {**result.to_catalog_dict(), **capability_read_metadata(result, agent)}
 
     @server.tool(**read_only_tool_options)
-    @discovery
+    @partial(discovery, limiter=card_slots)
     def get_capability_card(
         capability_id: str, capability_type: str | None = None, agent: str | None = None,
         detail: Detail = "summary",
@@ -580,17 +586,17 @@ def create_server(
         默认返回简版计划，detail="full" 查看完整理由。score 只在同类型内排序。
         Follow selected next_call entries to read guidance; pilot assets require explicit opt-in.
         """
-        return resolve_task_response(
+        return review_library.discover(lambda view: resolve_task_response(
             root,
             task_text,
             embedding_provider=embedding_provider,
-            discovery=review_library,
+            discovery=view,
             agent=agent,
             include_pilot=include_pilot,
             detail=detail,
             codex_home=codex_home,
             hermes_skills_root=hermes_skills_root,
-        )
+        ))
 
 
     @server.tool(**read_only_tool_options)

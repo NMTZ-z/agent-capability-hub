@@ -33,8 +33,13 @@ class Capability:
     catalog_origin: str = "default"
     source_metadata: dict[str, Any] = field(default_factory=dict)
 
+    # Ephemeral index projection only. Never publish entry tokens on cards or audits.
+    entry_keywords: tuple = field(default=(), kw_only=True, repr=False, compare=False)
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        result.pop("entry_keywords")
+        return result
 
     def to_catalog_dict(self) -> dict[str, Any]:
         """Return a body-free, searchable card for directory use."""

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import json
 from pathlib import Path
@@ -673,13 +673,18 @@ class MaintainerLibrary:
     def _matches_query(value, card, query):
         return query.casefold() in (value["id"] + " " + card["description"] + " " + value["body"]).casefold()
 
+    def _candidate(self, value, query):
+        capability = replace(self._capability(value), body="")
+        card = self._card(value, capability)
+        return SearchCandidate(capability, self._matches_query(value, card, query), card)
+
     def search(self, query="", *, types=None, domains=None, statuses=None, readiness=None, limit=20, _candidates=False):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("search limit must be 1..100")
         rows = []
         for value in self._live_values():
-            capability = self._capability({**value, "body": ""})
-            card = self._card(value, capability)
+            candidate = self._candidate(value, query)
+            card = candidate.card
             if types and card["type"] not in types:
                 continue
             if domains and not set(domains).intersection(card["domains"]):
@@ -688,7 +693,7 @@ class MaintainerLibrary:
                 continue
             if readiness and card["readiness"] not in readiness:
                 continue
-            rows.append(SearchCandidate(capability, self._matches_query(value, card, query), card))
+            rows.append(candidate)
             if not query and len(rows) >= limit and not _candidates:
                 break
         if _candidates:

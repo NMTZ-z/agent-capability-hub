@@ -2,13 +2,13 @@
 
 让不同 AI 助手共用同一份本地 Skill 和 Expert。助手接到任务时，能查找并取用合适的方法。
 
-[中文口语、英文任务与本地别名](docs/task-matching.md) · [离线匹配评测](docs/SEMANTIC_RESOLVER_BENCHMARK.md)
+[中文口语、英文任务与本地别名](docs/task-matching.md) · [离线匹配评测](docs/SEMANTIC_RESOLVER_BENCHMARK.md) · [五分钟离线快速上手](docs/quickstart-offline.md)
 
-**0.3.1 候选版** 支持中英文口语检索、显式点名和本地别名。解析器在本机用词频、用途和相似度排序，默认无需 API Key，不下载模型。已接入的受管目录会在 MCP 服务启动时核验。首次启动需要等目录核验完成，之后文件变化会触发重新核验。
+**ACH v0.3.2 已正式发布。** 它支持本机中英文任务解析、显式点名、自定义别名与增量并发目录核验，不要求配置外部模型 API 或下载模型权重。常驻 MCP 启动时核验受管目录，并发热读与单条局部变更均可在 2 秒内完成（初次加载、来源变更或大批量更新仍可能需要数秒）。
 
-[更新记录](CHANGELOG.md) · [真实目录评测和发布检查](docs/RELEASE_AUDIT_V031.md)
+[更新记录](CHANGELOG.md) · [v0.3.2 并发与语义发布审查](docs/RELEASE_AUDIT_V032.md)
 
-[已发布的 0.3.0 稳定版](https://github.com/NMTZ-z/agent-capability-hub/releases/tag/v0.3.0) · [稳定版源码 ZIP](https://github.com/NMTZ-z/agent-capability-hub/archive/refs/tags/v0.3.0.zip)。本文其余示例针对本目录中的代码。
+[已发布的 0.3.2 稳定版](https://github.com/NMTZ-z/agent-capability-hub/releases/tag/v0.3.2) · [稳定版源码 ZIP](https://github.com/NMTZ-z/agent-capability-hub/archive/refs/tags/v0.3.2.zip)。本文其余示例针对本目录中的代码。
 
 ## 1. 安装
 
@@ -94,6 +94,6 @@ ACH 将已取得的能力供助手检索和读取。运行外部脚本、安装�
 
 ## 4. 从旧版本升级
 
-保留数据目录和备份，在新目录安装候选包。确认升级后再更新客户端使用的 Python 路径，沿用原来的 `--root`，重连并刷新工具列表。调用 `get_capability_read_contract` 核对 `server_version` 为 `0.3.1`。共用服务的升级和回退见[共享服务](docs/shared-daemon.md)。
+保留数据目录和备份，在新目录安装稳定版。确认升级后再更新客户端使用的 Python 路径，沿用原来的 `--root`，重连并刷新工具列表。调用 `get_capability_read_contract` 核对 `server_version` 为 `0.3.2`。共用服务的升级和回退见[共享服务](docs/shared-daemon.md)。
 
 搜索、目录卡和任务计划默认返回摘要。依据 `next_call` 读取，并保留原始版本绑定。详见[字段变化和分页读取方式](docs/task-matching.md#目录卡和原有客户端)。
